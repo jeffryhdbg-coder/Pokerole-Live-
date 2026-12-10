@@ -126,7 +126,7 @@ dialog::backdrop {
   }
 }
 
-/* alpha-2.0: disclosure & tab polish (Giocatore) */
+/* alpha-0.2: disclosure & tab polish (Giocatore) */
 .advanced-disclosure > summary {
   list-style: none;
 }

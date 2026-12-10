@@ -1866,7 +1866,7 @@ export function TeamTab({ data }: TeamTabProps) {
         </section>
       )}
 
-      {/* Blocco 3 (alpha-6.S): Fuori-Lotta — Allenamento, Riposo/Accampamento & Pensione */}
+      {/* Blocco 3 (alpha-1.0.S): Fuori-Lotta — Allenamento, Riposo/Accampamento & Pensione */}
       <details className="rounded-2xl border border-[#283142] bg-[#151922] p-4">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-slate-100">
           <span className="inline-flex items-center gap-2">

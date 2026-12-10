@@ -1127,7 +1127,7 @@ export function MasterTab({ data }: MasterTabProps) {
         </section>
       )}
 
-      {/* Blocco 4 (alpha-6.S): 8 Habitat, Orde (2-5), Roster PNG / Capipalestra, Tiri Segreti & Scambi Live */}
+      {/* Blocco 4 (alpha-1.0.S): 8 Habitat, Orde (2-5), Roster PNG / Capipalestra, Tiri Segreti & Scambi Live */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Generatore 8 Habitat & Orde */}
         <section className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-4">

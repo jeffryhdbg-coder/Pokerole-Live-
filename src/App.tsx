@@ -85,7 +85,7 @@ export function App() {
       </main>
 
       <footer className="border-t border-[#283142] bg-[#151922] px-4 py-3 text-center text-xs text-slate-400">
-        Pokérole 3.0 Companion GdR (alpha-6.S) • Salvataggio automatico su localStorage •{' '}
+        Pokérole 3.0 Companion GdR (alpha-1.0.S) • Salvataggio automatico su localStorage •{' '}
         {roomCode && (roomStatus === 'connected' || roomStatus === 'reconnecting')
           ? `Stanza Live ${roomCode} (${roomStatus === 'connected' ? 'Connesso' : 'Riconnessione...'})`
           : 'Formule conformi al Corebook v3'}

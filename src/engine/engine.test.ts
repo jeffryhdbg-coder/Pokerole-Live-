@@ -1505,7 +1505,7 @@ describe('Blocco 4: Advanced Combat (Abilities, Weather, Terrain, Screens, Hazar
   });
 });
 
-describe('alpha-6.S Blocco 1: Trasformazioni in Lotta & Morfosintonia', () => {
+describe('alpha-1.0.S Blocco 1: Trasformazioni in Lotta & Morfosintonia', () => {
   it('handles Mega Evolution charges, maintenance, and combat bonuses', () => {
     const trainer = normalizeTrainer({ megaCharges: 10 });
     const megaRes = activateMegaEvolution(trainer);
@@ -1695,7 +1695,7 @@ describe('alpha-6.S Blocco 1: Trasformazioni in Lotta & Morfosintonia', () => {
   });
 });
 
-describe('alpha-6.S Blocco 2: Riparo, Manovre Neutrali, Sfide Ambientali, Disobbedienza & Abilità Estese', () => {
+describe('alpha-1.0.S Blocco 2: Riparo, Manovre Neutrali, Sfide Ambientali, Disobbedienza & Abilità Estese', () => {
   it('applies Cover defense bonuses, Full Cover block, and Infiltrator bypass', () => {
     const charmander = createPokemonFromSpecies(
       speciesMap.charmander,
@@ -1885,7 +1885,7 @@ describe('alpha-6.S Blocco 2: Riparo, Manovre Neutrali, Sfide Ambientali, Disobb
   });
 });
 
-describe('alpha-6.S Blocco 3: Fuori-Lotta, Mosse Avanzate (Ricorda/Tutor/MT) & Cattura Completa', () => {
+describe('alpha-1.0.S Blocco 3: Fuori-Lotta, Mosse Avanzate (Ricorda/Tutor/MT) & Cattura Completa', () => {
   const items = itemsData as ItemData[];
   const itemsMap = Object.fromEntries(items.map((it) => [it.id, it])) as Record<
     string,
@@ -2010,7 +2010,7 @@ describe('alpha-6.S Blocco 3: Fuori-Lotta, Mosse Avanzate (Ricorda/Tutor/MT) & C
   });
 });
 
-describe('alpha-6.S Blocco 4: 8 Habitat, Orde (2-5), Tiri Segreti Master & Scambi (con Evoluzione da Scambio)', () => {
+describe('alpha-1.0.S Blocco 4: 8 Habitat, Orde (2-5), Tiri Segreti Master & Scambi (con Evoluzione da Scambio)', () => {
   it('supports all 8 official Habitats and generates Horde encounters of 2-5 Pokémon', () => {
     expect(Object.keys(HABITAT_CONFIGS)).toHaveLength(8);
     const enc = generateHabitatEncounter(

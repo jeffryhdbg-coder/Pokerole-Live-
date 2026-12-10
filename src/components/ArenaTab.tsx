@@ -2337,7 +2337,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
         </div>
       </details>
 
-      {/* Blocco 1 (alpha-6.S): Trasformazioni in Lotta & Morfosintonia */}
+      {/* Blocco 1 (alpha-1.0.S): Trasformazioni in Lotta & Morfosintonia */}
       {attacker && attackerSpecies && attackerRefId && (
         <details className="rounded-2xl border border-purple-500/30 bg-[#151922] px-4 py-3 text-xs">
           <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-bold text-purple-200">
@@ -2558,7 +2558,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
         </details>
       )}
 
-      {/* Blocco 2 (alpha-6.S): Lotte Multiple/Orde, Riparo, Manovre Neutrali, Ambiente & Disobbedienza */}
+      {/* Blocco 2 (alpha-1.0.S): Lotte Multiple/Orde, Riparo, Manovre Neutrali, Ambiente & Disobbedienza */}
       {attacker && attackerSpecies && attackerRefId && (
         <details className="rounded-2xl border border-[#283142] bg-[#151922] p-3.5">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-bold text-slate-200">
