@@ -1,0 +1,626 @@
+[
+  {
+    "id": "poke-ball",
+    "nameIt": "Poké Ball",
+    "category": "pokeball",
+    "price": 200,
+    "descriptionIt": "Una sfera base utilizzata per catturare i Pokémon.",
+    "effectIt": "Sigillo da 4 dadi.",
+    "inBattleUsable": true,
+    "ballId": "poke-ball"
+  },
+  {
+    "id": "great-ball",
+    "nameIt": "Mega Ball",
+    "category": "pokeball",
+    "price": 600,
+    "descriptionIt": "Una barriera più robusta protegge il sigillo.",
+    "effectIt": "Sigillo da 6 dadi.",
+    "inBattleUsable": true,
+    "ballId": "great-ball"
+  },
+  {
+    "id": "ultra-ball",
+    "nameIt": "Ultra Ball",
+    "category": "pokeball",
+    "price": 1200,
+    "descriptionIt": "Il miglior sigillo disponibile sul mercato.",
+    "effectIt": "Sigillo da 8 dadi.",
+    "inBattleUsable": true,
+    "ballId": "ultra-ball"
+  },
+  {
+    "id": "dusk-ball",
+    "nameIt": "Scuro Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Il potere contenitivo aumenta nell'oscurità.",
+    "effectIt": "4 dadi (+4 in caverna, +5 di notte, max 9).",
+    "inBattleUsable": true,
+    "ballId": "dusk-ball"
+  },
+  {
+    "id": "fast-ball",
+    "nameIt": "Rapid Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Ideale per Pokémon veloci.",
+    "effectIt": "Sigillo pari alla Destrezza del bersaglio (max 9).",
+    "inBattleUsable": true,
+    "ballId": "fast-ball"
+  },
+  {
+    "id": "heavy-ball",
+    "nameIt": "Peso Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Più pesante è il bersaglio, più forte è il sigillo.",
+    "effectIt": "4 dadi +1 ogni 25 kg (max +5, tot 9).",
+    "inBattleUsable": true,
+    "ballId": "heavy-ball"
+  },
+  {
+    "id": "quick-ball",
+    "nameIt": "Velox Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Sigillo a timer: massima forza al primo Round.",
+    "effectIt": "9 dadi al 1° Round, −2 per ogni Round successivo.",
+    "inBattleUsable": true,
+    "ballId": "quick-ball"
+  },
+  {
+    "id": "luxury-ball",
+    "nameIt": "Chic Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Sfera lussuosa e confortevole.",
+    "effectIt": "4 dadi. +1 Felicità iniziale alla cattura.",
+    "inBattleUsable": true,
+    "ballId": "luxury-ball"
+  },
+  {
+    "id": "net-ball",
+    "nameIt": "Rete Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Efficace su Pokémon di Tipo Acqua e Coleottero.",
+    "effectIt": "4 dadi (+4 su bersagli Acqua o Coleottero, tot 8).",
+    "inBattleUsable": true,
+    "ballId": "net-ball"
+  },
+  {
+    "id": "dive-ball",
+    "nameIt": "Sub Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Progettata per catture in ambiente acquatico.",
+    "effectIt": "4 dadi (+4 in acqua / sott'acqua, tot 8).",
+    "inBattleUsable": true,
+    "ballId": "dive-ball"
+  },
+  {
+    "id": "timer-ball",
+    "nameIt": "Timer Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Diventa più efficace man mano che la lotta prosegue.",
+    "effectIt": "4 dadi +1 ogni 2 Round trascorsi (max 9).",
+    "inBattleUsable": true,
+    "ballId": "timer-ball"
+  },
+  {
+    "id": "heal-ball",
+    "nameIt": "Cura Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Sfera ristoratrice per Pokémon feriti.",
+    "effectIt": "4 dadi. Cura completamente PS e Stati alla cattura.",
+    "inBattleUsable": true,
+    "ballId": "heal-ball"
+  },
+  {
+    "id": "master-ball",
+    "nameIt": "Master Ball",
+    "category": "pokeball",
+    "price": null,
+    "rarity": "Molto Rara",
+    "descriptionIt": "Il sigillo più potente mai creato.",
+    "effectIt": "Cattura garantita senza tirare dadi.",
+    "inBattleUsable": true,
+    "ballId": "master-ball"
+  },
+  {
+    "id": "pozione",
+    "nameIt": "Pozione",
+    "category": "healing",
+    "price": 300,
+    "descriptionIt": "Spray medicinale base per ferite leggere.",
+    "effectIt": "Recupera 2 PS.",
+    "healHp": 2,
+    "inBattleUsable": true
+  },
+  {
+    "id": "superpozione",
+    "nameIt": "Superpozione",
+    "category": "healing",
+    "price": 700,
+    "descriptionIt": "Spray medicinale potenziato.",
+    "effectIt": "Recupera 4 PS.",
+    "healHp": 4,
+    "inBattleUsable": true
+  },
+  {
+    "id": "iperpozione",
+    "nameIt": "Iperpozione",
+    "category": "healing",
+    "price": 1200,
+    "descriptionIt": "Spray ad alta efficacia per ferite serie.",
+    "effectIt": "Recupera 6 PS.",
+    "healHp": 6,
+    "inBattleUsable": true
+  },
+  {
+    "id": "pozione-max",
+    "nameIt": "Pozione Max",
+    "category": "healing",
+    "price": 2500,
+    "descriptionIt": "Ripristina interamente la salute fisica.",
+    "effectIt": "Recupera tutti i PS.",
+    "healFull": true,
+    "inBattleUsable": true
+  },
+  {
+    "id": "ricarica-totale",
+    "nameIt": "Ricarica Totale",
+    "category": "healing",
+    "price": 3000,
+    "descriptionIt": "Il rimedio medico più completo in commercio.",
+    "effectIt": "Recupera tutti i PS e cura tutte le Alterazioni di Stato.",
+    "healFull": true,
+    "curesStatuses": "all",
+    "inBattleUsable": true
+  },
+  {
+    "id": "revitalizzante",
+    "nameIt": "Revitalizzante",
+    "category": "healing",
+    "price": 1500,
+    "descriptionIt": "Frammento energetico che rianima un alleato svenuto.",
+    "effectIt": "Riprende coscienza con 1 PS e stabilizza ferite.",
+    "healHp": 1,
+    "revive": true,
+    "inBattleUsable": true
+  },
+  {
+    "id": "revitalizzante-max",
+    "nameIt": "Revitalizzante Max",
+    "category": "healing",
+    "price": null,
+    "rarity": "Molto Rara",
+    "descriptionIt": "Grosso frammento energetico grezzo.",
+    "effectIt": "Riprende coscienza con tutti i PS.",
+    "healFull": true,
+    "revive": true,
+    "inBattleUsable": true
+  },
+  {
+    "id": "antidoto",
+    "nameIt": "Antidoto",
+    "category": "status",
+    "price": 100,
+    "descriptionIt": "Iniezione che elimina rapidamente le tossine.",
+    "effectIt": "Cura Avvelenamento e Intossicazione.",
+    "curesStatuses": ["poison", "badlyPoisoned"],
+    "inBattleUsable": true
+  },
+  {
+    "id": "antigelo",
+    "nameIt": "Antigelo",
+    "category": "status",
+    "price": 100,
+    "descriptionIt": "Dispositivo termico per sciogliere il ghiaccio.",
+    "effectIt": "Cura Congelamento.",
+    "curesStatuses": ["frozen"],
+    "inBattleUsable": true
+  },
+  {
+    "id": "antiparalisi",
+    "nameIt": "Antiparalisi",
+    "category": "status",
+    "price": 100,
+    "descriptionIt": "Pomata che rilassa i muscoli bloccati.",
+    "effectIt": "Cura Paralisi.",
+    "curesStatuses": ["paralysis"],
+    "inBattleUsable": true
+  },
+  {
+    "id": "antiscottatura",
+    "nameIt": "Antiscottatura",
+    "category": "status",
+    "price": 100,
+    "descriptionIt": "Polvere refrigerante contro le ustioni.",
+    "effectIt": "Cura tutti i gradi di Bruciatura.",
+    "curesStatuses": ["burn1", "burn2", "burn3"],
+    "inBattleUsable": true
+  },
+  {
+    "id": "sveglia",
+    "nameIt": "Sveglia",
+    "category": "status",
+    "price": 100,
+    "descriptionIt": "Spray rinfrescante per risvegliare istantaneamente.",
+    "effectIt": "Cura Sonno.",
+    "curesStatuses": ["sleep"],
+    "inBattleUsable": true
+  },
+  {
+    "id": "cura-totale",
+    "nameIt": "Cura Totale",
+    "category": "status",
+    "price": 600,
+    "descriptionIt": "Rimedio universale per alterazioni e condizioni di stato.",
+    "effectIt": "Cura tutti gli Stati Alterati (inclusa Confusione).",
+    "curesStatuses": "all",
+    "inBattleUsable": true
+  },
+  {
+    "id": "baccarancia",
+    "nameIt": "Baccarancia",
+    "category": "berry",
+    "price": null,
+    "rarity": "Comune",
+    "descriptionIt": "Bacca naturale molto diffusa.",
+    "effectIt": "Recupera 1 PS.",
+    "healHp": 1,
+    "inBattleUsable": true
+  },
+  {
+    "id": "baccacedro",
+    "nameIt": "Baccacedro",
+    "category": "berry",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "La bacca curativa più grande e nutriente.",
+    "effectIt": "Cura 3 PS e 1 Danno Letale.",
+    "healHp": 3,
+    "curesLethal": 1,
+    "inBattleUsable": true
+  },
+  {
+    "id": "baccaprugna",
+    "nameIt": "Baccaprugna",
+    "category": "berry",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Bacca miracolosa dalle proprietà depurative.",
+    "effectIt": "Cura qualsiasi Alterazione di Stato.",
+    "curesStatuses": "all",
+    "inBattleUsable": true
+  },
+  {
+    "id": "acqua-fresca",
+    "nameIt": "Acqua Fresca",
+    "category": "drink",
+    "price": 200,
+    "descriptionIt": "Pura H2O ricca di sali minerali (uso fuori lotta).",
+    "effectIt": "Recupera fino a 4 PS durante il riposo.",
+    "healHp": 4,
+    "inBattleUsable": false
+  },
+  {
+    "id": "gassosa",
+    "nameIt": "Gassosa",
+    "category": "drink",
+    "price": 250,
+    "descriptionIt": "Bevanda frizzante energetica (uso fuori lotta).",
+    "effectIt": "Recupera fino a 5 PS durante il riposo.",
+    "healHp": 5,
+    "inBattleUsable": false
+  },
+  {
+    "id": "limonata",
+    "nameIt": "Limonata",
+    "category": "drink",
+    "price": 300,
+    "descriptionIt": "Bevanda agrumata vitaminica (uso fuori lotta).",
+    "effectIt": "Recupera fino a 6 PS durante il riposo.",
+    "healHp": 6,
+    "inBattleUsable": false
+  },
+  {
+    "id": "latte-mumu",
+    "nameIt": "Latte Mumu",
+    "category": "drink",
+    "price": 350,
+    "descriptionIt": "Latte fresco e biologico di Miltank (uso fuori lotta).",
+    "effectIt": "Recupera fino a 8 PS durante il riposo.",
+    "healHp": 8,
+    "inBattleUsable": false
+  },
+  {
+    "id": "cibo-pokemon",
+    "nameIt": "Cibo Pokémon (Razione)",
+    "category": "care",
+    "price": 100,
+    "descriptionIt": "Un pasto completo per sfamare un Pokémon per un giorno.",
+    "effectIt": "Aumenta la Felicità di +1 (fuori lotta).",
+    "happinessDelta": 1,
+    "inBattleUsable": false
+  },
+  {
+    "id": "pietrafocaia",
+    "nameIt": "Pietrafocaia",
+    "category": "evolution",
+    "price": 2100,
+    "descriptionIt": "Pietra evolutiva che irradia energia Fuoco.",
+    "effectIt": "Induce l'evoluzione di specie compatibili.",
+    "inBattleUsable": false
+  },
+  {
+    "id": "pietraidrica",
+    "nameIt": "Pietraidrica",
+    "category": "evolution",
+    "price": 2100,
+    "descriptionIt": "Pietra evolutiva che irradia energia Acqua.",
+    "effectIt": "Induce l'evoluzione di specie compatibili.",
+    "inBattleUsable": false
+  },
+  {
+    "id": "pietratuono",
+    "nameIt": "Pietratuono",
+    "category": "evolution",
+    "price": 2100,
+    "descriptionIt": "Pietra evolutiva che irradia energia Elettro.",
+    "effectIt": "Induce l'evoluzione di specie compatibili.",
+    "inBattleUsable": false
+  },
+  {
+    "id": "pietrafoglia",
+    "nameIt": "Pietrafoglia",
+    "category": "evolution",
+    "price": 2100,
+    "descriptionIt": "Pietra evolutiva che irradia energia Erba.",
+    "effectIt": "Induce l'evoluzione di specie compatibili.",
+    "inBattleUsable": false
+  },
+  {
+    "id": "pietralunare",
+    "nameIt": "Pietralunare",
+    "category": "evolution",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Pietra misteriosa nera come il cielo notturno.",
+    "effectIt": "Induce l'evoluzione di specie compatibili.",
+    "inBattleUsable": false
+  },
+  {
+    "id": "acqua-magica",
+    "nameIt": "Acqua Magica",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Acqua che emette un misterioso bagliore.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Acqua.",
+    "heldEffect": { "boostType": "Water", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "carbonella",
+    "nameIt": "Carbonella",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Carbone speciale che mantiene vive le fiamme.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Fuoco.",
+    "heldEffect": { "boostType": "Fire", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "miracolseme",
+    "nameIt": "Miracolseme",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Seme intriso di energia vitale.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Erba.",
+    "heldEffect": { "boostType": "Grass", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "calamita",
+    "nameIt": "Calamita",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Potente magnete carico di elettricità.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Elettro.",
+    "heldEffect": { "boostType": "Electric", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "cinturanera",
+    "nameIt": "Cinturanera",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "L'emblema di un lottatore straordinario.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Lotta.",
+    "heldEffect": { "boostType": "Fight", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "cucchiaio-torto",
+    "nameIt": "Cucchiaio Torto",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Cucchiaio piegato con la telecinesi.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Psico.",
+    "heldEffect": { "boostType": "Psychic", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "beccaffilato",
+    "nameIt": "Beccaffilato",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Copertura di metallo per rinforzare un becco.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Volante.",
+    "heldEffect": { "boostType": "Flying", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "dente-di-drago",
+    "nameIt": "Dente di Drago",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Zanna di un drago feroce.",
+    "effectIt": "+1 Dado Extra ai Danni delle mosse di Tipo Drago.",
+    "heldEffect": { "boostType": "Dragon", "bonusDamageDice": 1 }
+  },
+  {
+    "id": "eviolite",
+    "nameIt": "Eviolite",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Minerale che reagisce al potenziale evolutivo.",
+    "effectIt": "+1 Difesa e +1 Dif. Sp. per Pokémon non allo Stadio Finale.",
+    "heldEffect": { "eviolite": true }
+  },
+  {
+    "id": "avanzi",
+    "nameIt": "Avanzi",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Spuntino che rinvigorisce costantemente il portatore.",
+    "effectIt": "Recupera 1 PS alla fine di ogni Round.",
+    "heldEffect": { "leftovers": true }
+  },
+  {
+    "id": "focalnastro",
+    "nameIt": "Focalnastro",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Rimani conscio fino alla fine.",
+    "effectIt": "La prima volta che finiresti KO da una mossa (con ≥2 PS), resti con 1 PS.",
+    "heldEffect": { "focusSash": true }
+  },
+  {
+    "id": "assorbisfera",
+    "nameIt": "Assorbisfera",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Sfera che amplifica gli attacchi a costo della vitalità.",
+    "effectIt": "+2 Dadi Extra ai Danni, ma il portatore subisce 1 danno dopo l'attacco.",
+    "heldEffect": { "lifeOrb": true, "bonusDamageDice": 2 }
+  },
+  {
+    "id": "bendascelta",
+    "nameIt": "Bendascelta",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Fascia che massimizza la potenza fisica.",
+    "effectIt": "+2 Forza (non cumulabile con mosse).",
+    "heldEffect": { "bonusStrength": 2 }
+  },
+  {
+    "id": "occhialiscelta",
+    "nameIt": "Occhialiscelta",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Occhiali che amplificano gli attacchi speciali.",
+    "effectIt": "+2 Speciale (non cumulabile con mosse).",
+    "heldEffect": { "bonusSpecial": 2 }
+  },
+  {
+    "id": "stolascelta",
+    "nameIt": "Stolascelta",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Colpisci veloce prima di chiunque altro.",
+    "effectIt": "+3 Iniziativa.",
+    "heldEffect": { "bonusInitiative": 3 }
+  },
+  {
+    "id": "corpetto-assalto",
+    "nameIt": "Corpetto Assalto",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Corazza tattica contro gli attacchi speciali.",
+    "effectIt": "+2 Dif. Sp.",
+    "heldEffect": { "bonusSpDefense": 2 }
+  },
+  {
+    "id": "bitorzolelmo",
+    "nameIt": "Bitorzolelmo",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Elmo spinato che punisce il contatto fisico.",
+    "effectIt": "Chi colpisce con una mossa fisica da contatto subisce 1 danno.",
+    "heldEffect": { "rockyHelmet": true }
+  },
+  {
+    "id": "scarponi-robust",
+    "nameIt": "Scarponi Robusti",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Scarponi con placche metalliche.",
+    "effectIt": "Rende immuni alle trappole d'ingresso (Entry Hazards).",
+    "heldEffect": { "heavyDutyBoots": true }
+  },
+  {
+    "id": "fiammosfera",
+    "nameIt": "Fiammosfera",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Sfera magica che emette una fiammella costante.",
+    "effectIt": "Infligge Bruciatura di 1° grado al portatore a fine Round.",
+    "heldEffect": { "flameOrb": true }
+  },
+  {
+    "id": "tossicsfera",
+    "nameIt": "Tossicsfera",
+    "category": "held",
+    "price": null,
+    "rarity": "Rara",
+    "descriptionIt": "Sfera magica che trasuda veleno.",
+    "effectIt": "Infligge Avvelenamento al portatore a fine Round.",
+    "heldEffect": { "toxicOrb": true }
+  },
+  {
+    "id": "ferropalla",
+    "nameIt": "Ferropalla",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Palla incatenata che appesantisce il portatore.",
+    "effectIt": "−1 Destrezza e rimuove l'immunità alle mosse Terra.",
+    "heldEffect": { "bonusDexterity": -1, "removeGroundImmunity": true }
+  },
+  {
+    "id": "facilsaglio",
+    "nameIt": "Facilsaglio",
+    "category": "held",
+    "price": null,
+    "rarity": "Non comune",
+    "descriptionIt": "Rende vulnerabile a qualsiasi tipo di mossa.",
+    "effectIt": "Rimuove tutte le immunità di Tipo del portatore.",
+    "heldEffect": { "removeImmunities": true }
+  }
+]

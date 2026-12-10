@@ -3,37 +3,61 @@ import pokedexData from '../../public/data/pokedex.json';
 import movesData from '../../public/data/moves.json';
 import typeChartData from '../../public/data/typeChart.json';
 import abilitiesData from '../../public/data/abilities.json';
+import itemsData from '../../public/data/items.json';
 import {
   POKEROLE_NATURES_IT,
   RANK_CONFIGS,
   RANK_ORDER,
   applyDamageToPokemon,
+  applyItemToPokemon,
   applyNonStackingStatChange,
   attemptCapture,
+  buyItem,
   calculateAccuracyPool,
   calculateCaptureParameters,
   calculateDamagePool,
   calculateDerivedStats,
+  calculateTrainerDerivedStats,
+  canOvercomeLimits,
   createPokemonFromSpecies,
+  detectMoveMultiHit,
+  detectMoveRecoil,
+  evolvePokemon,
+  findEvolutionCandidates,
   generateWildPokemon,
+  getBallConsumptionDelta,
+  getInventoryCount,
   getLearnableMovesForRank,
   getPainPenalization,
+  getRetrainTpCost,
+  getSellPrice,
   getSpentPoints,
   getTypeEffectiveness,
   inflictStatus,
+  learnMoveOvercomeLimits,
+  normalizeTrainer,
   probabilityAtLeastSuccesses,
   processEndOfRoundStatuses,
   rankUpPokemon,
+  resolveEntryHazardsOnSwitch,
+  resolveMultiHitAttack,
   resolveReaction,
+  retrainPokemon,
   rollAccuracy,
   rollChanceDice,
   rollDamage,
   rollDicePool,
+  rollFleeAttempt,
   rollInitiative,
+  rollPokemonSkillCheck,
+  rollRecoilDamage,
   rollStatusRecovery,
+  rollTrainerSkillCheck,
+  sellItem,
 } from './index';
 import type {
   AbilityData,
+  ItemData,
   MoveData,
   PokemonSpecies,
   PokemonType,
@@ -940,3 +964,520 @@ describe('Leveling & Wild Generator (leveling.ts)', () => {
     }
   });
 });
+
+describe('Blocco 1: Trainer Sheet, Skill Checks, Evolution, Overcome Limits & Retraining', () => {
+  it('normalizes legacy Trainer objects and calculates Corebook 3.0 age+rank budgets', () => {
+    const legacy = normalizeTrainer({
+      name: 'Ash',
+      ageGroup: 'teen',
+      rank: 'rookie',
+      strength: 2,
+      dexterity: 2,
+      vitality: 2,
+      insight: 2,
+      throwSkill: 2,
+      money: 2000,
+      badges: 1,
+    });
+
+    expect(legacy.skills?.throw).toBe(2);
+    expect(legacy.socialAttributes?.cool).toBe(1);
+    expect(legacy.currentHp).toBe(6);
+    expect(legacy.currentWill).toBe(5);
+
+    const derived = calculateTrainerDerivedStats(legacy, 'videogame');
+    expect(derived.maxHp).toBe(6);
+    expect(derived.maxWill).toBe(5);
+    expect(derived.attributeBudget).toBe(4); // teen +2 + rookie +2
+    expect(derived.socialBudget).toBe(4);
+    expect(derived.skillBudget).toBe(10);
+    expect(derived.skillLimit).toBe(2);
+  });
+
+  it('resolves out-of-combat Trainer & Pokémon skill checks with extra skills, pain penalty, and Will spend', () => {
+    const trainer = normalizeTrainer({
+      name: 'Misty',
+      rank: 'standard',
+      insight: 3,
+      vitality: 2,
+      currentHp: 3, // half of 6 -> -1 pain penalty
+      skills: { alert: 2 },
+      extraSkills: [{ id: 'ex-cook', name: 'Cucina', value: 2 }],
+    });
+
+    const check = rollTrainerSkillCheck(
+      {
+        trainer,
+        attribute: 'insight',
+        extraSkillId: 'ex-cook',
+        requiredSuccesses: 3,
+        spendWillForSuccess: true,
+      },
+      seqRng([6, 5, 4, 2, 1]), // 3 successes - 1 pain + 1 will = 3 net
+    );
+    expect(check.dicePool).toBe(5);
+    expect(check.painPenalty).toBe(1);
+    expect(check.netSuccesses).toBe(3);
+    expect(check.succeeded).toBe(true);
+
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    bulba.skills.athletic = 2;
+    const pkmnCheck = rollPokemonSkillCheck(
+      {
+        pokemon: bulba,
+        species: speciesMap.bulbasaur,
+        defenseMode: 'videogame',
+        attribute: 'vitality',
+        skill: 'athletic',
+        requiredSuccesses: 2,
+      },
+      seqRng([5, 5, 1, 1, 1]),
+    );
+    expect(pkmnCheck.succeeded).toBe(true);
+    expect(pkmnCheck.netSuccesses).toBe(2);
+  });
+
+  it('evolves Pokémon preserving bonus stats, updating HP/Will, and supporting free retrain', () => {
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    bulba.trainingPoints = 35;
+    bulba.attributes.special += 1;
+
+    const cands = findEvolutionCandidates(speciesMap.bulbasaur, pokedex);
+    expect(cands.some((c) => c.id === 'ivysaur')).toBe(true);
+
+    const evo = evolvePokemon(
+      bulba,
+      speciesMap.bulbasaur,
+      speciesMap.ivysaur,
+      'videogame',
+      { tpCost: 30, freeRetrain: false },
+    );
+    expect(evo.updatedPokemon.speciesId).toBe('ivysaur');
+    expect(evo.updatedPokemon.nickname).toBe('Ivysaur');
+    expect(evo.updatedPokemon.trainingPoints).toBe(5);
+    expect(evo.updatedPokemon.attributes.special).toBe(
+      speciesMap.ivysaur.attributes.special.min + 1,
+    );
+    expect(evo.newMaxHp).toBeGreaterThanOrEqual(evo.oldMaxHp);
+  });
+
+  it('enforces Overcome Limits (p. 115) bond>=7, PA cost by stage, and 1-move cap + Retraining (p. 116)', () => {
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    bulba.knownMoveIds = ['tackle'];
+    bulba.trainingPoints = 20;
+    bulba.happiness = 3;
+    bulba.loyalty = 3; // total 6 < 7
+
+    const blocked = canOvercomeLimits(bulba, speciesMap.bulbasaur, 'advanced');
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.tpCost).toBe(10); // First stage: 5 PA * 2 ranks
+
+    bulba.loyalty = 4; // total 7 >= 7
+    const learned = learnMoveOvercomeLimits(
+      bulba,
+      speciesMap.bulbasaur,
+      'razor-leaf',
+      'advanced',
+      { spendTp: true },
+    );
+    expect(learned.ok).toBe(true);
+    if (learned.ok) {
+      expect(learned.updatedPokemon.overcomeLimitMoveId).toBe('razor-leaf');
+      expect(learned.updatedPokemon.trainingPoints).toBe(10);
+    }
+
+    expect(getRetrainTpCost('standard')).toBe(20);
+    bulba.rank = 'rookie';
+    bulba.trainingPoints = 15;
+    bulba.skills.brawl = 2;
+    const retrained = retrainPokemon(bulba, speciesMap.bulbasaur, 'videogame', {
+      spendTp: true,
+    });
+    expect(retrained.tpSpent).toBe(10);
+    expect(retrained.updatedPokemon.trainingPoints).toBe(5);
+    expect(retrained.updatedPokemon.skills).toEqual({});
+  });
+});
+
+describe('Blocco 2: Items Catalog, Pokémarket, Bag Usage & Held Items in Combat', () => {
+  const items = itemsData as ItemData[];
+  const itemsMap = Object.fromEntries(items.map((it) => [it.id, it])) as Record<
+    string,
+    ItemData
+  >;
+
+  it('loads valid Corebook 3.0 items catalog with unique IDs and 50% sell pricing', () => {
+    expect(items.length).toBeGreaterThanOrEqual(45);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+    expect(itemsMap['poke-ball'].price).toBe(200);
+    expect(getSellPrice(itemsMap['poke-ball'])).toBe(100);
+    expect(getSellPrice(itemsMap['master-ball'])).toBe(0);
+  });
+
+  it('buys, sells (50%), and uses healing/revive/status items from Trainer inventory', () => {
+    let trainer = normalizeTrainer({ money: 1000, inventory: {} });
+    const bought = buyItem(trainer, itemsMap.pozione, 2);
+    expect(bought.ok).toBe(true);
+    expect(bought.updatedTrainer.money).toBe(400);
+    expect(getInventoryCount(bought.updatedTrainer, 'pozione')).toBe(2);
+
+    const sold = sellItem(bought.updatedTrainer, itemsMap.pozione, 1);
+    expect(sold.ok).toBe(true);
+    expect(sold.updatedTrainer.money).toBe(550);
+    expect(getInventoryCount(sold.updatedTrainer, 'pozione')).toBe(1);
+
+    trainer = sold.updatedTrainer;
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    bulba.currentHp = 2;
+
+    const healed = applyItemToPokemon(
+      trainer,
+      bulba,
+      speciesMap.bulbasaur,
+      itemsMap.pozione,
+      'videogame',
+      { inBattle: true },
+    );
+    expect(healed.ok).toBe(true);
+    expect(healed.updatedPokemon.currentHp).toBe(4);
+    expect(getInventoryCount(healed.updatedTrainer, 'pozione')).toBe(0);
+  });
+
+  it('applies Held Items in combat: Eviolite, Choice Band, Type Boost, Focus Sash, Leftovers, Ring Target', () => {
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    const baseDerived = calculateDerivedStats(
+      bulba,
+      speciesMap.bulbasaur,
+      'videogame',
+    );
+    bulba.heldItem = 'eviolite';
+    const evioDerived = calculateDerivedStats(
+      bulba,
+      speciesMap.bulbasaur,
+      'videogame',
+    );
+    expect(evioDerived.effectiveDefense).toBe(baseDerived.effectiveDefense + 1);
+    expect(evioDerived.effectiveSpDefense).toBe(
+      baseDerived.effectiveSpDefense + 1,
+    );
+
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'rookie',
+      movesMap,
+    );
+    const noItemDmg = calculateDamagePool(
+      {
+        attacker: squirtle,
+        attackerSpecies: speciesMap.squirtle,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap['water-gun'],
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    squirtle.heldItem = 'acqua-magica';
+    const boostedDmg = calculateDamagePool(
+      {
+        attacker: squirtle,
+        attackerSpecies: speciesMap.squirtle,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap['water-gun'],
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(boostedDmg.rawPool).toBe(noItemDmg.rawPool + 1);
+
+    // Focus Sash survival
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    pika.heldItem = 'focalnastro';
+    const sashHit = applyDamageToPokemon(pika, speciesMap.pikachu, 99, 'videogame');
+    expect(sashHit.focusSashTriggered).toBe(true);
+    expect(sashHit.updatedPokemon.currentHp).toBe(1);
+    expect(sashHit.updatedPokemon.heldItem).toBeUndefined();
+
+    // Leftovers end-of-round heal
+    pika.heldItem = 'avanzi';
+    pika.currentHp = 2;
+    const tick = processEndOfRoundStatuses(pika, speciesMap.pikachu, 'videogame');
+    expect(tick.updatedPokemon.currentHp).toBe(3);
+
+    // Ring Target removes type immunity
+    const normalVsGhost = getTypeEffectiveness(
+      'Normal',
+      ['Ghost'],
+      typeChart,
+      undefined,
+      'facilsaglio',
+    );
+    expect(normalVsGhost.immune).toBe(false);
+  });
+});
+
+describe('Blocco 3: Extended Poké Balls, Bag Consumption & Heal Ball', () => {
+  it('computes Net, Dive, Timer, and Heal Ball mechanics accurately', () => {
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'starter',
+      movesMap,
+      { isWild: true },
+    );
+    squirtle.currentHp = 2;
+    squirtle.statuses = [
+      { id: 'poison', roundsElapsed: 0, treatmentSuccesses: 0 },
+    ];
+
+    const net = calculateCaptureParameters(
+      squirtle,
+      speciesMap.squirtle,
+      'net-ball',
+    );
+    expect(net.sealDice).toBe(8);
+
+    const dive = calculateCaptureParameters(
+      squirtle,
+      speciesMap.squirtle,
+      'dive-ball',
+      { inWater: true },
+    );
+    expect(dive.sealDice).toBe(8);
+
+    const timer = calculateCaptureParameters(
+      squirtle,
+      speciesMap.squirtle,
+      'timer-ball',
+      { round: 5 },
+    );
+    expect(timer.sealDice).toBe(6);
+
+    const healAttempt = attemptCapture(
+      squirtle,
+      speciesMap.squirtle,
+      'heal-ball',
+      {},
+      seqRng([6, 6, 6, 6]),
+    );
+    expect(healAttempt.outcome).toBe('caught');
+    expect(healAttempt.caughtPokemon?.statuses).toEqual([]);
+    expect(healAttempt.caughtPokemon?.currentHp).toBe(
+      calculateDerivedStats(squirtle, speciesMap.squirtle, 'videogame').maxHp,
+    );
+
+    expect(getBallConsumptionDelta('caught')).toBe(-1);
+    expect(getBallConsumptionDelta('critical_failure')).toBe(-1);
+    expect(getBallConsumptionDelta('escaped')).toBe(0);
+  });
+});
+
+describe('Blocco 4: Advanced Combat (Abilities, Weather, Terrain, Screens, Hazards, Multi-Hit, Recoil, Flee)', () => {
+  it('applies Levitate, Adaptability, Technician, Sturdy, Weather, Terrain, and Screens', () => {
+    // Levitate immune to Ground
+    const groundVsLevitate = getTypeEffectiveness(
+      'Ground',
+      ['Electric'],
+      typeChart,
+      'levitate',
+    );
+    expect(groundVsLevitate.immune).toBe(true);
+
+    // Sunny boosts Fire +1, Reflect reduces Physical damage by 1
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'rookie',
+      movesMap,
+    );
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+
+    const normalEmber = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    const sunnyEmber = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        weather: 'sunny',
+      },
+      typeChart,
+    );
+    expect(sunnyEmber.rawPool).toBe(normalEmber.rawPool + 1);
+
+    // Light Screen reduces Special damage by 1
+    const dmgNoScreen = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([6, 6, 6, 6, 6, 6]),
+    );
+    const dmgWithScreen = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        defenderScreens: ['light-screen'],
+      },
+      typeChart,
+      seqRng([6, 6, 6, 6, 6, 6]),
+    );
+    expect(dmgWithScreen.finalDamage).toBe(dmgNoScreen.finalDamage - 1);
+
+    // Sturdy survives lethal blow from full HP + lethal damage counter
+    bulba.abilityId = 'sturdy';
+    const sturdyHit = applyDamageToPokemon(
+      bulba,
+      speciesMap.bulbasaur,
+      99,
+      'videogame',
+      { isLethal: true },
+    );
+    expect(sturdyHit.sturdyTriggered).toBe(true);
+    expect(sturdyHit.updatedPokemon.currentHp).toBe(1);
+    expect(sturdyHit.updatedPokemon.lethalDamage).toBe(sturdyHit.actualDamage);
+  });
+
+  it('resolves Sandstorm chip damage, Grassy Terrain heal, Entry Hazards, Heavy-Duty Boots, Multi-Hit, Recoil, and Flee', () => {
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    const sandTick = processEndOfRoundStatuses(
+      pika,
+      speciesMap.pikachu,
+      'videogame',
+      { weather: 'sandstorm', terrain: 'none' },
+    );
+    expect(sandTick.totalDamage).toBe(1);
+
+    const grassyTick = processEndOfRoundStatuses(
+      sandTick.updatedPokemon,
+      speciesMap.pikachu,
+      'videogame',
+      { weather: 'none', terrain: 'grassy' },
+    );
+    expect(grassyTick.updatedPokemon.currentHp).toBe(pika.currentHp);
+
+    // Entry Hazards: Stealth Rock + Spikes + Sticky Web vs Heavy-Duty Boots
+    const charizard = createPokemonFromSpecies(
+      speciesMap.charizard,
+      'standard',
+      movesMap,
+    );
+    const hzRes = resolveEntryHazardsOnSwitch(
+      charizard,
+      speciesMap.charizard,
+      ['stealth-rock', 'spikes', 'sticky-web'],
+      typeChart,
+      'videogame',
+    );
+    // Charizard is Fire/Flying: +2 weak to Rock -> 3 dmg from Stealth Rock, immune to Spikes/Sticky Web
+    expect(hzRes.totalDamage).toBe(3);
+    expect(hzRes.dexModifierDelta).toBe(0);
+
+    charizard.heldItem = 'scarponi-robust';
+    const bootsRes = resolveEntryHazardsOnSwitch(
+      charizard,
+      speciesMap.charizard,
+      ['stealth-rock', 'spikes'],
+      typeChart,
+      'videogame',
+    );
+    expect(bootsRes.totalDamage).toBe(0);
+
+    // Recoil & Multi-Hit & Flee
+    const recoil = rollRecoilDamage(4, seqRng([6, 5, 2, 1]));
+    expect(recoil.recoilDamage).toBe(2);
+
+    const multi = resolveMultiHitAttack(
+      {
+        attacker: pika,
+        attackerSpecies: speciesMap.pikachu,
+        move: movesMap['quick-attack'],
+        defender: charizard,
+        actionNumber: 1,
+        defenseMode: 'videogame',
+      },
+      {
+        attacker: pika,
+        attackerSpecies: speciesMap.pikachu,
+        defender: charizard,
+        defenderSpecies: speciesMap.charizard,
+        move: movesMap['quick-attack'],
+        defenseMode: 'videogame',
+      },
+      2,
+      typeChart,
+      seqRng([6, 6, 6, 6, 6, 6]),
+    );
+    expect(multi.hitsAttempted).toBe(2);
+    expect(multi.hitsLanded).toBe(2);
+    expect(multi.totalDamage).toBeGreaterThan(0);
+
+    expect(detectMoveMultiHit(movesMap.tackle)).toBe(1);
+    expect(detectMoveRecoil(movesMap.tackle)).toBe(false);
+
+    const rattata = createPokemonFromSpecies(
+      speciesMap.rattata,
+      'starter',
+      movesMap,
+      { abilityId: 'run-away' },
+    );
+    const flee = rollFleeAttempt(rattata, charizard);
+    expect(flee.escaped).toBe(true);
+  });
+});
+
+
+
+

@@ -31,14 +31,21 @@ import {
   RANK_ORDER,
   STATUS_LABELS_IT,
   calculateDerivedStats,
+  canOvercomeLimits,
   createPokemonFromSpecies,
+  evolvePokemon,
+  findEvolutionCandidates,
   getEffectiveAttributeMax,
   getLearnableMovesForRank,
   getNextRank,
   getRankIndex,
+  getRetrainTpCost,
   getSpentPoints,
   inflictStatus,
+  learnMoveOvercomeLimits,
+  parseEvolutionInfo,
   rankUpPokemon,
+  retrainPokemon,
   type RankUpResult,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
@@ -159,6 +166,7 @@ const STATUS_LIST: StatusAilmentId[] = [
 
 export function TeamTab({ data }: TeamTabProps) {
   const team = useGameStore((s) => s.team);
+  const box = useGameStore((s) => s.box);
   const selectedTeamId = useGameStore((s) => s.selectedTeamId);
   const defenseMode = useGameStore((s) => s.defenseMode);
   const trainer = useGameStore((s) => s.trainer);
@@ -168,6 +176,9 @@ export function TeamTab({ data }: TeamTabProps) {
   const setSelectedTeamId = useGameStore((s) => s.setSelectedTeamId);
   const addPokemonToTeam = useGameStore((s) => s.addPokemonToTeam);
   const removePokemonFromTeam = useGameStore((s) => s.removePokemonFromTeam);
+  const movePokemonToBox = useGameStore((s) => s.movePokemonToBox);
+  const movePokemonToTeam = useGameStore((s) => s.movePokemonToTeam);
+  const removePokemonFromBox = useGameStore((s) => s.removePokemonFromBox);
   const updatePokemon = useGameStore((s) => s.updatePokemon);
   const sendPokemonToArenaAsAttacker = useGameStore(
     (s) => s.sendPokemonToArenaAsAttacker,
@@ -209,6 +220,12 @@ export function TeamTab({ data }: TeamTabProps) {
 
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [movesModalOpen, setMovesModalOpen] = useState(false);
+  const [evolveModalOpen, setEvolveModalOpen] = useState(false);
+  const [evolveTargetId, setEvolveTargetId] = useState<string>('');
+  const [evolveTpCost, setEvolveTpCost] = useState<number>(30);
+  const [evolveFreeRetrain, setEvolveFreeRetrain] = useState<boolean>(false);
+  const [progressionNotice, setProgressionNotice] = useState<string | null>(null);
+  const [overcomeError, setOvercomeError] = useState<string | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [rankUpBanner, setRankUpBanner] = useState<RankUpResult | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
@@ -238,8 +255,10 @@ export function TeamTab({ data }: TeamTabProps) {
 
   const addDialogRef = useRef<HTMLDialogElement>(null);
   const movesDialogRef = useRef<HTMLDialogElement>(null);
+  const evolveDialogRef = useRef<HTMLDialogElement>(null);
   const addTitleId = useId();
   const movesTitleId = useId();
+  const evolveTitleId = useId();
   const moveSearchId = useId();
   const moveTypeId = useId();
   const moveCategoryId = useId();
@@ -258,6 +277,13 @@ export function TeamTab({ data }: TeamTabProps) {
     if (movesModalOpen && !d.open) d.showModal();
     else if (!movesModalOpen && d.open) d.close();
   }, [movesModalOpen]);
+
+  useEffect(() => {
+    const d = evolveDialogRef.current;
+    if (!d) return;
+    if (evolveModalOpen && !d.open) d.showModal();
+    else if (!evolveModalOpen && d.open) d.close();
+  }, [evolveModalOpen]);
 
   const handleOpenAddModal = () => {
     const sp = data.speciesMap[newSpeciesId] ?? data.pokedex[0];
@@ -407,11 +433,16 @@ export function TeamTab({ data }: TeamTabProps) {
 
   const handleToggleMove = (moveId: string) => {
     if (!selectedPokemon || !derived) return;
+    setOvercomeError(null);
     const knows = selectedPokemon.knownMoveIds.includes(moveId);
     if (knows) {
       updatePokemon(selectedPokemon.instanceId, (prev) => ({
         ...prev,
         knownMoveIds: prev.knownMoveIds.filter((id) => id !== moveId),
+        overcomeLimitMoveId:
+          prev.overcomeLimitMoveId === moveId
+            ? undefined
+            : prev.overcomeLimitMoveId,
       }));
     } else {
       if (selectedPokemon.knownMoveIds.length >= derived.maxKnownMoves) return;
@@ -420,6 +451,89 @@ export function TeamTab({ data }: TeamTabProps) {
         knownMoveIds: [...prev.knownMoveIds, moveId],
       }));
     }
+  };
+
+  const handleLearnOvercomeLimits = (moveId: string, moveRank: RankId) => {
+    if (!selectedPokemon || !selectedSpecies) return;
+    const res = learnMoveOvercomeLimits(
+      selectedPokemon,
+      selectedSpecies,
+      moveId,
+      moveRank,
+      { spendTp: true },
+    );
+    if (!res.ok) {
+      setOvercomeError(res.reasonIt);
+      return;
+    }
+    setOvercomeError(null);
+    updatePokemon(selectedPokemon.instanceId, res.updatedPokemon);
+    setProgressionNotice(
+      `${selectedPokemon.nickname} ha Superato i Limiti e imparato ${
+        data.movesMap[moveId]?.nameIt ?? moveId
+      } (−${res.tpSpent} PA)!`,
+    );
+  };
+
+  const evolutionCandidates = useMemo(
+    () =>
+      selectedSpecies
+        ? findEvolutionCandidates(selectedSpecies, data.pokedex)
+        : [],
+    [selectedSpecies, data.pokedex],
+  );
+
+  const handleOpenEvolveModal = () => {
+    if (!selectedPokemon || !selectedSpecies) return;
+    const info = parseEvolutionInfo(selectedSpecies);
+    const firstCand = evolutionCandidates[0] ?? selectedSpecies;
+    setEvolveTargetId(firstCand.id);
+    setEvolveTpCost(info.suggestedTpCost);
+    setEvolveFreeRetrain(false);
+    setEvolveModalOpen(true);
+  };
+
+  const handleConfirmEvolve = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPokemon || !selectedSpecies) return;
+    const nextSpecies = data.speciesMap[evolveTargetId];
+    if (!nextSpecies || nextSpecies.id === selectedSpecies.id) return;
+    const res = evolvePokemon(
+      selectedPokemon,
+      selectedSpecies,
+      nextSpecies,
+      defenseMode,
+      {
+        tpCost: evolveTpCost,
+        freeRetrain: evolveFreeRetrain,
+      },
+    );
+    updatePokemon(selectedPokemon.instanceId, res.updatedPokemon);
+    setEvolveModalOpen(false);
+    setProgressionNotice(
+      `${selectedPokemon.nickname} si è evoluto in ${nextSpecies.name}! PS Max ${res.oldMaxHp} → ${res.newMaxHp}${
+        res.tpSpent > 0 ? ` (−${res.tpSpent} PA)` : ''
+      }${res.retrained ? ' • Riallenamento gratuito applicato.' : ''}`,
+    );
+  };
+
+  const handleRetrain = (spendTp: boolean) => {
+    if (!selectedPokemon || !selectedSpecies) return;
+    const cost = getRetrainTpCost(selectedPokemon.rank);
+    if (spendTp && selectedPokemon.trainingPoints < cost) return;
+    const res = retrainPokemon(selectedPokemon, selectedSpecies, defenseMode, {
+      spendTp,
+    });
+    updatePokemon(selectedPokemon.instanceId, res.updatedPokemon);
+    setProgressionNotice(
+      `${selectedPokemon.nickname} riallenato${
+        res.tpSpent > 0 ? ` (−${res.tpSpent} PA)` : ' (gratuito)'
+      }: ora puoi ridistribuire tutti i punti di Rango!${
+        res.excessMovesCount > 0
+          ? ` Attenzione: dimentica ${res.excessMovesCount} mosse in eccesso (limite ${res.newMaxMoves}).`
+          : ''
+      }`,
+    );
   };
 
   const handleInflictStatus = () => {
@@ -888,6 +1002,31 @@ export function TeamTab({ data }: TeamTabProps) {
 
               <button
                 type="button"
+                onClick={handleOpenEvolveModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/45 bg-purple-500/15 px-3 py-2 text-xs font-semibold text-purple-200 hover:bg-purple-500/25"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Evolvi</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRetrain(true)}
+                disabled={
+                  selectedPokemon.trainingPoints <
+                  getRetrainTpCost(selectedPokemon.rank)
+                }
+                title={`Riallena (pag. 116): resetta i punti spesi di Rango per ${getRetrainTpCost(selectedPokemon.rank)} PA`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  Riallena ({getRetrainTpCost(selectedPokemon.rank)} PA)
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   if (isLive) {
                     void setRoomAttacker(
@@ -902,6 +1041,19 @@ export function TeamTab({ data }: TeamTabProps) {
               >
                 <Swords className="h-4 w-4 text-[#e5484d]" aria-hidden="true" />
                 <span>Invia in Arena</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  movePokemonToBox(selectedPokemon.instanceId);
+                  setProgressionNotice(
+                    `${selectedPokemon.nickname} depositato nel Box / PC.`,
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-[#262f40]"
+              >
+                <span>Deposita Box</span>
               </button>
 
               <button
@@ -925,8 +1077,22 @@ export function TeamTab({ data }: TeamTabProps) {
             </div>
           )}
 
-          {/* Ability effect & species info */}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {progressionNotice && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-purple-500/40 bg-purple-500/10 px-3 py-2 text-xs text-purple-100">
+              <span>{progressionNotice}</span>
+              <button
+                type="button"
+                onClick={() => setProgressionNotice(null)}
+                aria-label="Chiudi notifica progressione"
+                className="rounded p-0.5 text-purple-200 hover:bg-purple-500/20"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* Ability effect, held item & species info */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-[#283142] bg-[#10141c] p-3.5">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Effetto Abilità —{' '}
@@ -937,6 +1103,39 @@ export function TeamTab({ data }: TeamTabProps) {
                 {data.abilitiesMap[selectedPokemon.abilityId]?.effectIt ??
                   'Nessuna descrizione.'}
               </p>
+            </div>
+            <div className="rounded-xl border border-[#283142] bg-[#10141c] p-3.5">
+              <label
+                htmlFor="pkmn-held-item"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Strumento Tenuto
+              </label>
+              <select
+                id="pkmn-held-item"
+                value={selectedPokemon.heldItem ?? ''}
+                onChange={(e) =>
+                  updatePokemon(selectedPokemon.instanceId, {
+                    heldItem: e.target.value || undefined,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="">— Nessuno —</option>
+                {data.items
+                  .filter((it) => it.category === 'held')
+                  .map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.nameIt}
+                    </option>
+                  ))}
+              </select>
+              {selectedPokemon.heldItem &&
+                data.itemsMap[selectedPokemon.heldItem] && (
+                  <p className="mt-1.5 text-xs text-emerald-200">
+                    {data.itemsMap[selectedPokemon.heldItem].effectIt}
+                  </p>
+                )}
             </div>
             <div className="rounded-xl border border-[#283142] bg-[#10141c] p-3.5">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -1650,6 +1849,87 @@ export function TeamTab({ data }: TeamTabProps) {
         </section>
       )}
 
+      {/* Box / PC Riserve */}
+      <section
+        aria-label="Box PC Pokémon"
+        className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-100">
+              Box / PC di Deposito ({box.length})
+            </h2>
+            <p className="text-xs text-slate-400">
+              I Pokémon catturati oltre il limite di 6 in squadra vengono
+              trasferiti automaticamente qui.
+            </p>
+          </div>
+        </div>
+
+        {box.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Nessun Pokémon nel Box. Puoi depositare un Pokémon dalla sua scheda
+            per fare spazio in squadra.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {box.map((pkmn) => {
+              const sp = data.speciesMap[pkmn.speciesId];
+              return (
+                <div
+                  key={pkmn.instanceId}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-[#283142] bg-[#10141c] p-3"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <PokemonSprite
+                      species={sp}
+                      speciesId={pkmn.speciesId}
+                      name={sp?.name ?? pkmn.nickname}
+                      typeChart={data.typeChart}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-slate-100">
+                        {pkmn.nickname}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5">
+                        <RankBadge rank={pkmn.rank} />
+                        <span className="font-mono-num text-[11px] text-slate-400">
+                          PS {pkmn.currentHp}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={team.length >= 6}
+                      onClick={() => {
+                        const res = movePokemonToTeam(pkmn.instanceId);
+                        if (!res.ok && res.reason) {
+                          setProgressionNotice(res.reason);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Ritira
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removePokemonFromBox(pkmn.instanceId)}
+                      aria-label={`Libera ${pkmn.nickname} dal Box`}
+                      className="rounded-lg border border-[#303a4f] bg-[#1c222e] p-1.5 text-slate-400 hover:text-red-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Add Pokémon Modal */}
       <dialog
         ref={addDialogRef}
@@ -2010,31 +2290,58 @@ export function TeamTab({ data }: TeamTabProps) {
                                 Sbloccata a questo Rango
                               </span>
                             )}
+                            {selectedPokemon.overcomeLimitMoveId === move.id && (
+                              <span className="rounded bg-purple-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-purple-200">
+                                Supera i Limiti
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-400">
                             {move.effectIt}
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={
-                            (!unlocked && moveMode === 'species') ||
-                            (!isKnown && atCap)
-                          }
-                          onClick={() => handleToggleMove(move.id)}
-                          className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                            isKnown
-                              ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                              : 'border border-[#303a4f] bg-[#1c222e] text-slate-200 hover:bg-[#262f40] disabled:cursor-not-allowed disabled:opacity-40'
-                          }`}
-                        >
-                          {!unlocked && moveMode === 'species' && rank
-                            ? `Rango ${RANK_CONFIGS[rank].nameIt}`
-                            : isKnown
-                              ? 'Dimentica'
-                              : 'Impara'}
-                        </button>
+                        {!unlocked && moveMode === 'species' && rank ? (
+                          (() => {
+                            const oc = canOvercomeLimits(
+                              selectedPokemon,
+                              selectedSpecies,
+                              rank,
+                              true,
+                            );
+                            return (
+                              <button
+                                type="button"
+                                disabled={!oc.allowed || (atCap && !isKnown)}
+                                title={
+                                  oc.reasonIt ??
+                                  `Supera i Limiti (pag. 115): impara per ${oc.tpCost} PA`
+                                }
+                                onClick={() =>
+                                  handleLearnOvercomeLimits(move.id, rank)
+                                }
+                                className="shrink-0 rounded-lg border border-purple-500/45 bg-purple-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-purple-200 transition-colors hover:bg-purple-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                {oc.allowed
+                                  ? `Supera Limiti (${oc.tpCost} PA)`
+                                  : `Rango ${RANK_CONFIGS[rank].nameIt}`}
+                              </button>
+                            );
+                          })()
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!isKnown && atCap}
+                            onClick={() => handleToggleMove(move.id)}
+                            className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              isKnown
+                                ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                                : 'border border-[#303a4f] bg-[#1c222e] text-slate-200 hover:bg-[#262f40] disabled:cursor-not-allowed disabled:opacity-40'
+                            }`}
+                          >
+                            {isKnown ? 'Dimentica' : 'Impara'}
+                          </button>
+                        )}
                       </div>
                     );
                   })
@@ -2052,6 +2359,12 @@ export function TeamTab({ data }: TeamTabProps) {
               )}
             </div>
 
+            {overcomeError && (
+              <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {overcomeError}
+              </p>
+            )}
+
             <div className="flex justify-end border-t border-[#283142] pt-3">
               <button
                 type="button"
@@ -2062,6 +2375,133 @@ export function TeamTab({ data }: TeamTabProps) {
               </button>
             </div>
           </div>
+        )}
+      </dialog>
+
+      {/* Evolution Modal */}
+      <dialog
+        ref={evolveDialogRef}
+        aria-labelledby={evolveTitleId}
+        onClose={() => setEvolveModalOpen(false)}
+        className="max-h-[90dvh] w-[min(95vw,36rem)] overflow-y-auto"
+      >
+        {selectedPokemon && selectedSpecies && (
+          <form onSubmit={handleConfirmEvolve} className="space-y-4 p-5">
+            <div className="flex items-center justify-between border-b border-[#283142] pb-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-5 w-5 text-purple-400" aria-hidden="true" />
+                <h2
+                  id={evolveTitleId}
+                  className="text-base font-bold text-slate-100"
+                >
+                  Evolvi {selectedPokemon.nickname}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEvolveModalOpen(false)}
+                aria-label="Chiudi modale evoluzione"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#303a4f] bg-[#151922] text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs text-slate-300">
+              <strong className="text-slate-100">Info Pokédex:</strong>{' '}
+              {selectedSpecies.evolutionInfoIt} • PA attuali:{' '}
+              <strong className="font-mono-num text-amber-300">
+                {selectedPokemon.trainingPoints}
+              </strong>
+            </div>
+
+            {evolutionCandidates.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-300">
+                  Evoluzioni suggerite:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {evolutionCandidates.map((cand) => (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => setEvolveTargetId(cand.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                        evolveTargetId === cand.id
+                          ? 'border-purple-400 bg-purple-500/25 text-purple-100'
+                          : 'border-[#303a4f] bg-[#151922] text-slate-200 hover:bg-[#1c222e]'
+                      }`}
+                    >
+                      <span>{cand.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <SpeciesPicker
+              pokedex={data.pokedex}
+              typeChart={data.typeChart}
+              selectedSpeciesId={evolveTargetId || selectedSpecies.id}
+              onSelect={(sp) => setEvolveTargetId(sp.id)}
+              idPrefix="evolve-species"
+              label="Specie evoluta (cerca nel Pokédex)"
+            />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="evolve-tp-cost"
+                  className="mb-1 block text-xs font-medium text-slate-300"
+                >
+                  Costo PA (Rapido 10 / Medio 30 / Lento 50 / Narrativo 0)
+                </label>
+                <input
+                  id="evolve-tp-cost"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={evolveTpCost}
+                  onChange={(e) =>
+                    setEvolveTpCost(Math.max(0, Number(e.target.value) || 0))
+                  }
+                  className="font-mono-num w-full rounded-lg border border-[#303a4f] bg-[#10141c] px-3 py-2 text-sm text-slate-100"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 self-end rounded-lg border border-[#283142] bg-[#10141c] px-3 py-2 text-xs text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={evolveFreeRetrain}
+                  onChange={(e) => setEvolveFreeRetrain(e.target.checked)}
+                  className="h-4 w-4 rounded accent-purple-400"
+                />
+                <span>Riallenamento gratuito all&apos;evoluzione (pag. 116)</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[#283142] pt-3">
+              <button
+                type="button"
+                onClick={() => setEvolveModalOpen(false)}
+                className="rounded-lg border border-[#303a4f] bg-[#1c222e] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-[#262f40]"
+              >
+                Annulla
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  !evolveTargetId ||
+                  evolveTargetId === selectedSpecies.id ||
+                  selectedPokemon.trainingPoints < evolveTpCost
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-500 px-4 py-2 text-xs font-bold text-white hover:bg-purple-400 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Conferma Evoluzione</span>
+              </button>
+            </div>
+          </form>
         )}
       </dialog>
     </div>

@@ -87,6 +87,7 @@ export interface PlayerArenaViewProps {
   shieldActive: boolean;
   extraDice: number;
   hasClashMove: boolean;
+  hideEnemyDetails?: boolean;
   onSelectMove: (moveId: string) => void;
   onUseMove: () => void;
   onReaction: (kind: 'evasion' | 'clash') => void;
@@ -151,6 +152,7 @@ interface HudCardProps {
   derived: Derived | null;
   ignoredPain: number;
   data: GameData;
+  hideNumbers?: boolean;
 }
 
 function HudCard({
@@ -160,6 +162,7 @@ function HudCard({
   derived,
   ignoredPain,
   data,
+  hideNumbers = false,
 }: HudCardProps) {
   if (!pokemon || !species || !derived) {
     return (
@@ -208,7 +211,7 @@ function HudCard({
         <div className="flex items-baseline justify-between text-xs">
           <span className="font-bold text-slate-300">PS</span>
           <span className="font-mono-num text-slate-100">
-            {pokemon.currentHp}/{derived.maxHp}
+            {hideNumbers ? '???' : `${pokemon.currentHp}/${derived.maxHp}`}
           </span>
         </div>
         <div
@@ -227,20 +230,22 @@ function HudCard({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span
-          className="flex items-center gap-1"
-          aria-label={`Forza di Volontà ${pokemon.currentWill} su ${derived.maxWill}`}
-        >
-          <Heart className="h-3.5 w-3.5 text-pink-400" aria-hidden="true" />
-          <span className="flex gap-0.5" aria-hidden="true">
-            {Array.from({ length: derived.maxWill }, (_, i) => (
-              <span
-                key={i}
-                className={`h-2.5 w-2.5 rounded-full ${i < pokemon.currentWill ? 'bg-pink-400' : 'bg-[#303a4f]'}`}
-              />
-            ))}
+        {!hideNumbers && (
+          <span
+            className="flex items-center gap-1"
+            aria-label={`Forza di Volontà ${pokemon.currentWill} su ${derived.maxWill}`}
+          >
+            <Heart className="h-3.5 w-3.5 text-pink-400" aria-hidden="true" />
+            <span className="flex gap-0.5" aria-hidden="true">
+              {Array.from({ length: derived.maxWill }, (_, i) => (
+                <span
+                  key={i}
+                  className={`h-2.5 w-2.5 rounded-full ${i < pokemon.currentWill ? 'bg-pink-400' : 'bg-[#303a4f]'}`}
+                />
+              ))}
+            </span>
           </span>
-        </span>
+        )}
         {pokemon.statuses.map((st) => (
           <span
             key={st.id}
@@ -326,6 +331,7 @@ export function PlayerArenaView(p: PlayerArenaViewProps) {
           derived={p.defenderDerived}
           ignoredPain={p.defenderIgnoredPain}
           data={p.data}
+          hideNumbers={Boolean(p.hideEnemyDetails && p.defender?.isWild)}
         />
         <HudCard
           label="Attaccante"

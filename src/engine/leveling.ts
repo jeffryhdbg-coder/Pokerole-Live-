@@ -532,3 +532,393 @@ export function generateWildPokemon(
 export function getRankOrderIndex(rank: RankId): number {
   return RANK_ORDER.indexOf(rank);
 }
+
+// ---------------------------------------------------------------------------
+// Evoluzione Pokémon (Corebook 3.0 ITA pp. 112-113, 129)
+// ---------------------------------------------------------------------------
+
+export type EvolutionSpeed = 'fast' | 'medium' | 'slow';
+
+export const EVOLUTION_TP_COSTS: Record<EvolutionSpeed, number> = {
+  fast: 10,
+  medium: 30,
+  slow: 50,
+};
+
+export const RETRAINING_TP_COSTS: Record<RankId, number> = {
+  starter: 1,
+  rookie: 10,
+  standard: 20,
+  advanced: 25,
+  expert: 30,
+  ace: 35,
+  master: 40,
+  champion: 45,
+};
+
+export interface ParsedEvolutionInfo {
+  speed: EvolutionSpeed | null;
+  suggestedTpCost: number;
+  requiresHappiness: boolean;
+  requiresLoyalty: boolean;
+  requiresItem: boolean;
+  requiresTrade: boolean;
+}
+
+export function parseEvolutionInfo(species: PokemonSpecies): ParsedEvolutionInfo {
+  const txt = (species.evolutionInfoIt ?? '').toLowerCase();
+  let speed: EvolutionSpeed | null = null;
+  if (txt.includes('rapido') || txt.includes('veloce')) {
+    speed = 'fast';
+  } else if (txt.includes('lento')) {
+    speed = 'slow';
+  } else if (txt.includes('medio')) {
+    speed = 'medium';
+  }
+  const requiresHappiness = txt.includes('felicit');
+  const requiresLoyalty = txt.includes('lealt');
+  const requiresItem =
+    txt.includes('pietra') ||
+    txt.includes('strumento') ||
+    txt.includes('oggetto');
+  const requiresTrade = txt.includes('scambio');
+
+  const suggestedTpCost =
+    speed !== null
+      ? EVOLUTION_TP_COSTS[speed]
+      : species.evolutiveStage === 'Final'
+        ? 0
+        : 30;
+
+  return {
+    speed,
+    suggestedTpCost,
+    requiresHappiness,
+    requiresLoyalty,
+    requiresItem,
+    requiresTrade,
+  };
+}
+
+export function findEvolutionCandidates(
+  species: PokemonSpecies,
+  pokedex: PokemonSpecies[],
+): PokemonSpecies[] {
+  const candidates: PokemonSpecies[] = [];
+  const seen = new Set<string>([species.id]);
+  const infoLower = (species.evolutionInfoIt ?? '').toLowerCase();
+
+  // 1. Direct name match inside evolutionInfoIt
+  for (const sp of pokedex) {
+    if (seen.has(sp.id)) continue;
+    if (sp.name.length >= 3 && infoLower.includes(sp.name.toLowerCase())) {
+      candidates.push(sp);
+      seen.add(sp.id);
+    }
+  }
+
+  // 2. Nearby dex numbers with next evolutionary stage
+  if (candidates.length === 0 && species.evolutiveStage !== 'Final') {
+    const nextStage = species.evolutiveStage === 'First' ? 'Second' : 'Final';
+    for (const sp of pokedex) {
+      if (seen.has(sp.id)) continue;
+      if (
+        sp.dexNumber > species.dexNumber &&
+        sp.dexNumber <= species.dexNumber + 3 &&
+        (sp.evolutiveStage === nextStage || sp.evolutiveStage === 'Final')
+      ) {
+        candidates.push(sp);
+        seen.add(sp.id);
+      }
+    }
+  }
+
+  return candidates.slice(0, 8);
+}
+
+export interface EvolvePokemonResult {
+  updatedPokemon: PokemonInstance;
+  tpSpent: number;
+  oldMaxHp: number;
+  newMaxHp: number;
+  newMaxWill: number;
+  retrained: boolean;
+}
+
+export function evolvePokemon(
+  pokemon: PokemonInstance,
+  oldSpecies: PokemonSpecies,
+  newSpecies: PokemonSpecies,
+  defenseMode: DefenseRuleMode,
+  options: {
+    tpCost?: number;
+    freeRetrain?: boolean;
+    keepNickname?: boolean;
+  } = {},
+): EvolvePokemonResult {
+  const oldDerived = calculateDerivedStats(pokemon, oldSpecies, defenseMode);
+  const tpSpent = Math.max(0, Math.floor(options.tpCost ?? 0));
+
+  const nextAttributes = {} as Record<PhysicalAttributeKey, number>;
+  for (const key of PHYSICAL_KEYS) {
+    if (options.freeRetrain) {
+      nextAttributes[key] = newSpecies.attributes[key].min;
+    } else {
+      const bonusAboveOldMin = Math.max(
+        0,
+        pokemon.attributes[key] - oldSpecies.attributes[key].min,
+      );
+      const newCap = getEffectiveAttributeMax(newSpecies, pokemon.rank, key);
+      nextAttributes[key] = Math.min(
+        newCap,
+        newSpecies.attributes[key].min + bonusAboveOldMin,
+      );
+    }
+  }
+
+  const nextSocialAttributes: Record<SocialAttributeKey, number> =
+    options.freeRetrain
+      ? { tough: 1, cool: 1, beauty: 1, cute: 1, clever: 1 }
+      : { ...pokemon.socialAttributes };
+
+  const nextSkills: Partial<Record<PokemonSkillKey, number>> =
+    options.freeRetrain ? {} : { ...pokemon.skills };
+
+  const nextAbilityId = newSpecies.abilities.includes(pokemon.abilityId)
+    ? pokemon.abilityId
+    : (newSpecies.abilities[0] ?? pokemon.abilityId);
+
+  const shouldUpdateName =
+    !options.keepNickname &&
+    pokemon.nickname.trim().toLowerCase() === oldSpecies.name.trim().toLowerCase();
+
+  const updatedPokemon: PokemonInstance = {
+    ...pokemon,
+    speciesId: newSpecies.id,
+    nickname: shouldUpdateName ? newSpecies.name : pokemon.nickname,
+    abilityId: nextAbilityId,
+    attributes: nextAttributes,
+    socialAttributes: nextSocialAttributes,
+    skills: nextSkills,
+    trainingPoints: Math.max(0, pokemon.trainingPoints - tpSpent),
+  };
+
+  const newDerived = calculateDerivedStats(
+    updatedPokemon,
+    newSpecies,
+    defenseMode,
+  );
+  const hpDelta = Math.max(0, newDerived.maxHp - oldDerived.maxHp);
+  const willDelta = Math.max(0, newDerived.maxWill - oldDerived.maxWill);
+
+  updatedPokemon.currentHp = Math.min(
+    newDerived.maxHp,
+    pokemon.currentHp + hpDelta,
+  );
+  updatedPokemon.currentWill = Math.min(
+    newDerived.maxWill,
+    pokemon.currentWill + willDelta,
+  );
+
+  return {
+    updatedPokemon,
+    tpSpent,
+    oldMaxHp: oldDerived.maxHp,
+    newMaxHp: newDerived.maxHp,
+    newMaxWill: newDerived.maxWill,
+    retrained: Boolean(options.freeRetrain),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Superare i Limiti (Corebook 3.0 ITA p. 115)
+// ---------------------------------------------------------------------------
+
+export function getOvercomeLimitsTpCost(
+  species: PokemonSpecies,
+  pokemonRank: RankId,
+  moveRank: RankId,
+): number {
+  const rankGap = getRankIndex(moveRank) - getRankIndex(pokemonRank);
+  if (rankGap <= 0) return 0;
+  const perRank =
+    species.evolutiveStage === 'First'
+      ? 5
+      : species.evolutiveStage === 'Second'
+        ? 15
+        : 20;
+  return rankGap * perRank;
+}
+
+export interface OvercomeLimitsCheck {
+  allowed: boolean;
+  tpCost: number;
+  bondTotal: number;
+  hasEnoughBond: boolean;
+  hasEnoughTp: boolean;
+  reasonIt?: string;
+}
+
+export function canOvercomeLimits(
+  pokemon: PokemonInstance,
+  species: PokemonSpecies,
+  moveRank: RankId,
+  spendTp = true,
+): OvercomeLimitsCheck {
+  const tpCost = getOvercomeLimitsTpCost(species, pokemon.rank, moveRank);
+  const bondTotal = pokemon.happiness + pokemon.loyalty;
+  const hasEnoughBond = bondTotal >= 7;
+  const hasEnoughTp = !spendTp || pokemon.trainingPoints >= tpCost;
+
+  if (tpCost <= 0) {
+    return {
+      allowed: true,
+      tpCost: 0,
+      bondTotal,
+      hasEnoughBond,
+      hasEnoughTp: true,
+    };
+  }
+  if (!hasEnoughBond) {
+    return {
+      allowed: false,
+      tpCost,
+      bondTotal,
+      hasEnoughBond: false,
+      hasEnoughTp,
+      reasonIt: `Serve Felicità + Lealtà ≥ 7 per Superare i Limiti (attuale: ${bondTotal}).`,
+    };
+  }
+  if (!hasEnoughTp) {
+    return {
+      allowed: false,
+      tpCost,
+      bondTotal,
+      hasEnoughBond: true,
+      hasEnoughTp: false,
+      reasonIt: `Servono ${tpCost} PA per Superare i Limiti (attuali: ${pokemon.trainingPoints}).`,
+    };
+  }
+  return {
+    allowed: true,
+    tpCost,
+    bondTotal,
+    hasEnoughBond: true,
+    hasEnoughTp: true,
+  };
+}
+
+export function learnMoveOvercomeLimits(
+  pokemon: PokemonInstance,
+  species: PokemonSpecies,
+  moveId: string,
+  moveRank: RankId,
+  options: { spendTp?: boolean; replaceMoveId?: string } = {},
+): { ok: true; updatedPokemon: PokemonInstance; tpSpent: number } | { ok: false; reasonIt: string } {
+  const spendTp = options.spendTp ?? true;
+  const check = canOvercomeLimits(pokemon, species, moveRank, spendTp);
+  if (!check.allowed) {
+    return { ok: false, reasonIt: check.reasonIt ?? 'Requisiti non soddisfatti.' };
+  }
+
+  const maxMoves = pokemon.attributes.insight + 3;
+  let nextKnown = [...pokemon.knownMoveIds];
+
+  // Corebook p. 115: Solo una Mossa può Superare i Limiti; la precedente viene dimenticata se ancora sopra il Rango
+  if (pokemon.overcomeLimitMoveId && pokemon.overcomeLimitMoveId !== moveId) {
+    const prevEntry = species.learnset.find(
+      (e) => e.moveId === pokemon.overcomeLimitMoveId,
+    );
+    const stillAboveRank =
+      prevEntry && getRankIndex(prevEntry.rank) > getRankIndex(pokemon.rank);
+    if (stillAboveRank) {
+      nextKnown = nextKnown.filter((id) => id !== pokemon.overcomeLimitMoveId);
+    }
+  }
+
+  if (options.replaceMoveId) {
+    nextKnown = nextKnown.filter((id) => id !== options.replaceMoveId);
+  }
+
+  if (!nextKnown.includes(moveId)) {
+    if (nextKnown.length >= maxMoves) {
+      return {
+        ok: false,
+        reasonIt: `Limite di ${maxMoves} mosse raggiunto: dimentica prima una mossa.`,
+      };
+    }
+    nextKnown.push(moveId);
+  }
+
+  const tpSpent = spendTp ? check.tpCost : 0;
+  return {
+    ok: true,
+    tpSpent,
+    updatedPokemon: {
+      ...pokemon,
+      knownMoveIds: nextKnown,
+      overcomeLimitMoveId: moveId,
+      trainingPoints: Math.max(0, pokemon.trainingPoints - tpSpent),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Riallenamento (Corebook 3.0 ITA p. 116)
+// ---------------------------------------------------------------------------
+
+export function getRetrainTpCost(rank: RankId): number {
+  return RETRAINING_TP_COSTS[rank];
+}
+
+export interface RetrainResult {
+  updatedPokemon: PokemonInstance;
+  tpSpent: number;
+  newMaxMoves: number;
+  excessMovesCount: number;
+}
+
+export function retrainPokemon(
+  pokemon: PokemonInstance,
+  species: PokemonSpecies,
+  defenseMode: DefenseRuleMode,
+  options: { spendTp?: boolean } = {},
+): RetrainResult {
+  const spendTp = options.spendTp ?? true;
+  const tpSpent = spendTp ? getRetrainTpCost(pokemon.rank) : 0;
+
+  const updatedPokemon: PokemonInstance = {
+    ...pokemon,
+    attributes: {
+      strength: species.attributes.strength.min,
+      dexterity: species.attributes.dexterity.min,
+      vitality: species.attributes.vitality.min,
+      special: species.attributes.special.min,
+      insight: species.attributes.insight.min,
+    },
+    socialAttributes: {
+      tough: 1,
+      cool: 1,
+      beauty: 1,
+      cute: 1,
+      clever: 1,
+    },
+    skills: {},
+    trainingPoints: Math.max(0, pokemon.trainingPoints - tpSpent),
+  };
+
+  const derived = calculateDerivedStats(updatedPokemon, species, defenseMode);
+  updatedPokemon.currentHp = Math.min(pokemon.currentHp, derived.maxHp);
+  updatedPokemon.currentWill = Math.min(pokemon.currentWill, derived.maxWill);
+
+  return {
+    updatedPokemon,
+    tpSpent,
+    newMaxMoves: derived.maxKnownMoves,
+    excessMovesCount: Math.max(
+      0,
+      updatedPokemon.knownMoveIds.length - derived.maxKnownMoves,
+    ),
+  };
+}
+

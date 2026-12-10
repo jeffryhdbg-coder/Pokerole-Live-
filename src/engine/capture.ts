@@ -68,6 +68,30 @@ export const POKEBALL_CONFIGS: Record<PokeBallId, PokeBallConfig> = {
     baseDice: 4,
     descriptionIt: '4 dadi. Aumenta di +1 la Felicità iniziale alla cattura.',
   },
+  'net-ball': {
+    id: 'net-ball',
+    nameIt: 'Rete Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi (+4 su bersagli di Tipo Acqua o Coleottero, tot 8).',
+  },
+  'dive-ball': {
+    id: 'dive-ball',
+    nameIt: 'Sub Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi (+4 in ambiente acquatico / sott’acqua, tot 8).',
+  },
+  'timer-ball': {
+    id: 'timer-ball',
+    nameIt: 'Timer Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi +1 dado ogni 2 Round trascorsi (max 9 dadi).',
+  },
+  'heal-ball': {
+    id: 'heal-ball',
+    nameIt: 'Cura Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi. Cura completamente PS e Stati del Pokémon alla cattura.',
+  },
   'master-ball': {
     id: 'master-ball',
     nameIt: 'Master Ball',
@@ -80,6 +104,7 @@ export const POKEBALL_CONFIGS: Record<PokeBallId, PokeBallConfig> = {
 export interface CaptureOptions {
   inCave?: boolean;
   isNight?: boolean;
+  inWater?: boolean;
   round?: number;
   defenseMode?: DefenseRuleMode;
 }
@@ -134,6 +159,15 @@ export function calculateCaptureParameters(
   } else if (ballId === 'quick-ball') {
     const round = Math.max(1, options.round ?? 1);
     sealDice = Math.max(1, 9 - 2 * (round - 1));
+  } else if (ballId === 'net-ball') {
+    const isMatch =
+      species.types.includes('Water') || species.types.includes('Bug');
+    sealDice = isMatch ? 8 : 4;
+  } else if (ballId === 'dive-ball') {
+    sealDice = options.inWater ? 8 : 4;
+  } else if (ballId === 'timer-ball') {
+    const round = Math.max(1, options.round ?? 1);
+    sealDice = Math.min(9, 4 + Math.floor((round - 1) / 2));
   }
 
   const faintedPenalty = wildPokemon.currentHp <= 0;
@@ -234,6 +268,11 @@ export function attemptCapture(
       ? 0
       : 2 + (ballId === 'luxury-ball' ? 1 : 0);
     const baseLoyalty = parameters.faintedPenalty ? 0 : 1;
+    const derived = calculateDerivedStats(
+      wildPokemon,
+      species,
+      options.defenseMode ?? 'videogame',
+    );
 
     caughtPokemon = {
       ...wildPokemon,
@@ -241,6 +280,9 @@ export function attemptCapture(
       isWild: false,
       happiness: baseHappiness,
       loyalty: baseLoyalty,
+      ...(ballId === 'heal-ball'
+        ? { currentHp: derived.maxHp, statuses: [] }
+        : {}),
     };
   }
 
@@ -260,4 +302,13 @@ export function attemptCapture(
     caughtPokemon,
     summaryText: outcomeMessage,
   };
+}
+
+/**
+ * Corebook 3.0 ITA p. 104:
+ * - Caught or Critical Failure -> Ball is consumed (-1 in bag).
+ * - Escaped (normal failure) -> Ball is recoverable (0 net loss).
+ */
+export function getBallConsumptionDelta(outcome: CaptureOutcome): number {
+  return outcome === 'escaped' ? 0 : -1;
 }

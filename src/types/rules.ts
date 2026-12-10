@@ -60,14 +60,25 @@ export type PokemonSkillKey =
   | 'intimidate'
   | 'perform';
 
-export type SkillKey =
-  | PokemonSkillKey
+export type TrainerSkillKey =
+  | 'brawl'
   | 'throw'
-  | 'medicine'
-  | 'science'
-  | 'lore'
+  | 'weapons'
+  | 'evasion'
+  | 'alert'
+  | 'athletic'
+  | 'nature'
+  | 'stealth'
+  | 'empathy'
+  | 'etiquette'
+  | 'intimidate'
+  | 'perform'
   | 'crafts'
-  | 'empathy';
+  | 'lore'
+  | 'medicine'
+  | 'science';
+
+export type SkillKey = PokemonSkillKey | TrainerSkillKey;
 
 export type StatusAilmentId =
   | 'burn1'
@@ -95,6 +106,10 @@ export type PokeBallId =
   | 'heavy-ball'
   | 'quick-ball'
   | 'luxury-ball'
+  | 'net-ball'
+  | 'dive-ball'
+  | 'timer-ball'
+  | 'heal-ball'
   | 'master-ball';
 
 export interface StatModifiers {
@@ -118,3 +133,26 @@ export type DetailedStatModifiers = Partial<
 export type WildArchetype = 'balanced' | 'physical' | 'special' | 'fast' | 'tank';
 
 export type WeatherId = 'none' | 'sunny' | 'rain' | 'sandstorm' | 'hail';
+
+export type TerrainId = 'none' | 'grassy' | 'electric' | 'psychic' | 'misty';
+
+export type EntryHazardId =
+  | 'stealth-rock'
+  | 'spikes'
+  | 'toxic-spikes'
+  | 'sticky-web';
+
+export type ScreenId = 'reflect' | 'light-screen' | 'aurora-veil';
+
+export interface BattlefieldState {
+  terrain: TerrainId;
+  attackerHazards: EntryHazardId[];
+  defenderHazards: EntryHazardId[];
+  attackerScreens: ScreenId[];
+  defenderScreens: ScreenId[];
+  attackerChargingMoveId?: string | null;
+  defenderChargingMoveId?: string | null;
+  attackerMustRecharge?: boolean;
+  defenderMustRecharge?: boolean;
+}
+

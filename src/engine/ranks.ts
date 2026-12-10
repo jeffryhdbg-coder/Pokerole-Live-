@@ -1,3 +1,4 @@
+import { getHeldItemEffect } from './heldItems';
 import type {
   DefenseRuleMode,
   PhysicalAttributeKey,
@@ -286,10 +287,17 @@ export function getEffectivePhysicalAttribute(
   modifiers?: StatModifiers,
 ): number {
   const base = pokemon.attributes[attr];
+  const held = getHeldItemEffect(pokemon.heldItem);
 
   if (attr === 'dexterity') {
+    const moveMod = modifiers?.dexterity ?? 0;
+    const itemMod = held?.bonusDexterity ?? 0;
+    // Non-stacking between moves & items (Corebook p. 79, 130)
+    const combinedMod =
+      (moveMod > 0 || itemMod > 0 ? Math.max(0, moveMod, itemMod) : 0) +
+      (moveMod < 0 || itemMod < 0 ? Math.min(0, moveMod, itemMod) : 0);
     // ITA Corebook p. 79: move/item reductions stop at 1.
-    let val = clampCombatStat(base + (modifiers?.dexterity ?? 0));
+    let val = clampCombatStat(base + combinedMod);
     // ITA Corebook p. 90: Paralysis stacks with other reductions and can lower Dexterity down to 0.
     if (pokemon.statuses.some((s) => s.id === 'paralysis')) {
       val = Math.max(0, val - 2);
@@ -297,20 +305,26 @@ export function getEffectivePhysicalAttribute(
     return val;
   }
 
-  let bonus = 0;
+  let abilityBonus = 0;
+  let moveMod = 0;
+  let itemMod = 0;
   if (attr === 'strength') {
     const hasStatusAilment = pokemon.statuses.some((s) => s.id !== 'confusion');
     if (pokemon.abilityId === 'guts' && hasStatusAilment) {
-      bonus += 2;
+      abilityBonus += 2;
     }
-    if (modifiers?.strength) {
-      bonus += modifiers.strength;
-    }
-  } else if (attr === 'special' && modifiers?.special) {
-    bonus += modifiers.special;
+    moveMod = modifiers?.strength ?? 0;
+    itemMod = held?.bonusStrength ?? 0;
+  } else if (attr === 'special') {
+    moveMod = modifiers?.special ?? 0;
+    itemMod = held?.bonusSpecial ?? 0;
   }
 
-  return clampCombatStat(base + bonus);
+  const combinedMoveItem =
+    (moveMod > 0 || itemMod > 0 ? Math.max(0, moveMod, itemMod) : 0) +
+    (moveMod < 0 || itemMod < 0 ? Math.min(0, moveMod, itemMod) : 0);
+
+  return clampCombatStat(base + abilityBonus + combinedMoveItem);
 }
 
 export function calculateDerivedStats(
@@ -321,6 +335,9 @@ export function calculateDerivedStats(
 ): DerivedPokemonStats {
   const rankCfg = RANK_CONFIGS[pokemon.rank];
   const alphaHpBonus = pokemon.isAlpha ? 2 : 0;
+  const held = getHeldItemEffect(pokemon.heldItem);
+  const evioliteBonus =
+    held?.eviolite && species.evolutiveStage !== 'Final' ? 1 : 0;
 
   const maxHp =
     species.baseHp +
@@ -336,12 +353,20 @@ export function calculateDerivedStats(
       ? pokemon.attributes.insight
       : pokemon.attributes.vitality) + rankCfg.flatStatBonus;
 
-  const effectiveDefense = clampCombatStat(
-    baseDefense + (modifiers?.defense ?? 0),
-  );
-  const effectiveSpDefense = clampCombatStat(
-    baseSpDefense + (modifiers?.spDefense ?? 0),
-  );
+  const defMove = modifiers?.defense ?? 0;
+  const defItem = (held?.bonusDefense ?? 0) + evioliteBonus;
+  const defMod =
+    (defMove > 0 || defItem > 0 ? Math.max(0, defMove, defItem) : 0) +
+    (defMove < 0 || defItem < 0 ? Math.min(0, defMove, defItem) : 0);
+
+  const spDefMove = modifiers?.spDefense ?? 0;
+  const spDefItem = (held?.bonusSpDefense ?? 0) + evioliteBonus;
+  const spDefMod =
+    (spDefMove > 0 || spDefItem > 0 ? Math.max(0, spDefMove, spDefItem) : 0) +
+    (spDefMove < 0 || spDefItem < 0 ? Math.min(0, spDefMove, spDefItem) : 0);
+
+  const effectiveDefense = clampCombatStat(baseDefense + defMod);
+  const effectiveSpDefense = clampCombatStat(baseSpDefense + spDefMod);
 
   const effectiveDexterity = getEffectivePhysicalAttribute(
     pokemon,
@@ -362,7 +387,8 @@ export function calculateDerivedStats(
   const baseInitiative =
     effectiveDexterity +
     (pokemon.skills.alert ?? 0) +
-    rankCfg.flatStatBonus;
+    rankCfg.flatStatBonus +
+    (held?.bonusInitiative ?? 0);
 
   const evasionPool =
     effectiveDexterity +

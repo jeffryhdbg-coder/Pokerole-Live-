@@ -19,23 +19,40 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  HAZARD_LABELS_IT,
   POKEBALL_CONFIGS,
   RANK_CONFIGS,
+  SCREEN_LABELS_IT,
   STATUS_LABELS_IT,
+  TERRAIN_LABELS_IT,
+  adjustInventory,
   applyDamageToPokemon,
+  applyItemToPokemon,
   attemptCapture,
   calculateAccuracyPool,
   calculateCaptureParameters,
   calculateDamagePool,
   calculateDerivedStats,
+  createEmptyBattlefield,
+  detectMoveMultiHit,
+  detectMoveRecoil,
+  detectMoveTwoTurn,
+  getBallConsumptionDelta,
+  getHeldItemEffect,
+  getInventoryCount,
   getTypeEffectiveness,
   inflictStatus,
+  normalizeTrainer,
   processEndOfRoundStatuses,
+  resolveEntryHazardsOnSwitch,
+  resolveMultiHitAttack,
   resolveReaction,
   rollAccuracy,
   rollDamage,
   rollDicePool,
+  rollFleeAttempt,
   rollInitiative,
+  rollRecoilDamage,
   rollStatusRecovery,
   type AccuracyRollResult,
   type CaptureAttemptResult,
@@ -54,13 +71,17 @@ import {
 import { useGameStore } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
 import type {
+  BattlefieldState,
   CombatLogEntry,
   DetailedStatModifiers,
+  EntryHazardId,
   MoveData,
   PokeBallId,
   PokemonInstance,
+  ScreenId,
   StatModifiers,
   StatusAilmentId,
+  TerrainId,
   WeatherId,
 } from '../types';
 import { DiceTray } from './DiceTray';
@@ -82,6 +103,10 @@ const BALL_IDS: PokeBallId[] = [
   'heavy-ball',
   'quick-ball',
   'luxury-ball',
+  'net-ball',
+  'dive-ball',
+  'timer-ball',
+  'heal-ball',
   'master-ball',
 ];
 
@@ -134,12 +159,14 @@ export function ArenaTab({ data }: ArenaTabProps) {
     (s) => s.applyArenaMoveStatChange,
   );
   const resetArenaModifiers = useGameStore((s) => s.resetArenaModifiers);
+  const updateArenaBattlefield = useGameStore((s) => s.updateArenaBattlefield);
   const advanceArenaRound = useGameStore((s) => s.advanceArenaRound);
   const resetArenaEncounter = useGameStore((s) => s.resetArenaEncounter);
   const appendCombatLog = useGameStore((s) => s.appendCombatLog);
   const clearCombatLog = useGameStore((s) => s.clearCombatLog);
   const updatePokemon = useGameStore((s) => s.updatePokemon);
-  const addPokemonToTeam = useGameStore((s) => s.addPokemonToTeam);
+  const updateTrainer = useGameStore((s) => s.updateTrainer);
+  const addCapturedPokemon = useGameStore((s) => s.addCapturedPokemon);
   const removeWildPokemon = useGameStore((s) => s.removeWildPokemon);
 
   // Live Room Store bindings
@@ -162,6 +189,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const advanceRoomRound = useRoomStore((s) => s.advanceRoomRound);
   const resetRoomEncounter = useRoomStore((s) => s.resetRoomEncounter);
   const setRoomWeather = useRoomStore((s) => s.setRoomWeather);
+  const updateRoomBattlefield = useRoomStore((s) => s.updateRoomBattlefield);
   const updateRoomLiveBattle = useRoomStore((s) => s.updateRoomLiveBattle);
   const appendRoomLog = useRoomStore((s) => s.appendRoomLog);
   const clearRoomLog = useRoomStore((s) => s.clearRoomLog);
@@ -177,6 +205,15 @@ export function ArenaTab({ data }: ArenaTabProps) {
     isLive && roomDoc ? roomDoc.defenseMode : defenseMode;
   const activeWeather = isLive && roomDoc ? roomDoc.weather : weather;
   const activeArena = isLive && roomDoc ? roomDoc.arena : arena;
+  const activeBattlefield: BattlefieldState =
+    activeArena.battlefield ?? createEmptyBattlefield();
+  const patchBattlefield = (patch: Partial<BattlefieldState>) => {
+    if (isLive) {
+      void updateRoomBattlefield(patch);
+    } else {
+      updateArenaBattlefield(patch);
+    }
+  };
   const liveBattle = isLive && roomDoc ? roomDoc.liveBattle : null;
 
   const roomCombatants = useMemo(
@@ -303,6 +340,8 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const [ballId, setBallId] = useState<PokeBallId>('poke-ball');
   const [inCave, setInCave] = useState(false);
   const [isNight, setIsNight] = useState(false);
+  const [inWater, setInWater] = useState(false);
+  const [consumeBallFromBag, setConsumeBallFromBag] = useState(true);
   const [throwRollResult, setThrowRollResult] =
     useState<RoomThrowRollResult | null>(null);
   const [captureResult, setCaptureResult] =
@@ -494,6 +533,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
     return calculateCaptureParameters(defender, defenderSpecies, effectiveBallId, {
       inCave,
       isNight,
+      inWater,
       round: activeArena.round,
       defenseMode: activeDefenseMode,
     });
@@ -503,6 +543,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
     effectiveBallId,
     inCave,
     isNight,
+    inWater,
     activeArena.round,
     activeDefenseMode,
   ]);
@@ -647,8 +688,12 @@ export function ArenaTab({ data }: ArenaTabProps) {
           defenderModifiers: activeArena.defenderModifiers,
           ignoredPainSuccesses: attackerIgnoredPain,
           holdBackHalf: effectiveHoldBackHalf,
-          shieldReduction: effectiveShieldActive ? 3 : 0,
+          shieldReduction: effectiveShieldActive
+            ? (selectedMove.shieldReduction ?? 3)
+            : 0,
           weather: activeWeather,
+          terrain: activeBattlefield.terrain,
+          defenderScreens: activeBattlefield.defenderScreens,
         },
         data.typeChart,
       );
@@ -691,8 +736,12 @@ export function ArenaTab({ data }: ArenaTabProps) {
         defenderModifiers: activeArena.defenderModifiers,
         ignoredPainSuccesses: attackerIgnoredPain,
         holdBackHalf: effectiveHoldBackHalf,
-        shieldReduction: effectiveShieldActive ? 3 : 0,
+        shieldReduction: effectiveShieldActive
+          ? (selectedMove.shieldReduction ?? 3)
+          : 0,
         weather: activeWeather,
+        terrain: activeBattlefield.terrain,
+        defenderScreens: activeBattlefield.defenderScreens,
       },
       data.typeChart,
     );
@@ -788,16 +837,63 @@ export function ArenaTab({ data }: ArenaTabProps) {
       defenderSpecies,
       effectiveDamageResult.finalDamage,
       activeDefenseMode,
+      { isLethal: selectedMove?.isLethal },
     );
     mutateCombatantPokemon(defenderRefId, res.updatedPokemon);
     patchLiveBattle({ damageApplied: true });
+
+    const extraNotes: string[] = [];
+    if (res.sturdyTriggered) {
+      extraNotes.push('resiste con 1 PS grazie a Vigore!');
+    }
+    if (res.focusSashTriggered) {
+      extraNotes.push('resiste con 1 PS grazie al Focalnastro!');
+    }
+    if (selectedMove?.isLethal && res.actualDamage > 0) {
+      extraNotes.push(`+${res.actualDamage} Danni Letali`);
+    }
+
+    if (attacker && attackerRefId && attackerSpecies && selectedMove) {
+      let attackerRecoil = 0;
+      const attHeld = getHeldItemEffect(attacker.heldItem);
+      const defHeld = getHeldItemEffect(defender.heldItem);
+      if (attHeld?.lifeOrb && effectiveDamageResult.finalDamage > 0) {
+        attackerRecoil += 1;
+        extraNotes.push(`${attacker.nickname} −1 PS (Assorbisfera)`);
+      }
+      if (
+        defHeld?.rockyHelmet &&
+        selectedMove.category === 'Physical' &&
+        !selectedMove.isRanged &&
+        effectiveDamageResult.finalDamage > 0
+      ) {
+        attackerRecoil += 1;
+        extraNotes.push(`${attacker.nickname} −1 PS (Bitorzolelmo)`);
+      }
+      if (detectMoveRecoil(selectedMove) && res.actualDamage > 0) {
+        const rec = rollRecoilDamage(res.actualDamage);
+        if (rec.recoilDamage > 0) {
+          attackerRecoil += rec.recoilDamage;
+          extraNotes.push(
+            `${attacker.nickname} −${rec.recoilDamage} PS (Contraccolpo)`,
+          );
+        }
+      }
+      if (attackerRecoil > 0) {
+        mutateCombatantPokemon(attackerRefId, (p) => ({
+          ...p,
+          currentHp: Math.max(0, p.currentHp - attackerRecoil),
+        }));
+      }
+    }
+
     logCombatEvent(
       'damage',
       `${defender.nickname} subisce ${res.actualDamage} ${
         res.actualDamage === 1 ? 'danno' : 'danni'
       } (${res.updatedPokemon.currentHp} PS rimasti)${
         res.fainted ? ' — KO!' : ''
-      }.`,
+      }${extraNotes.length > 0 ? ` • ${extraNotes.join(' • ')}` : ''}.`,
     );
   };
 
@@ -979,7 +1075,12 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const handleEndRound = () => {
     const messages: string[] = [];
     if (attacker && attackerRefId && attackerSpecies) {
-      const tick = processEndOfRoundStatuses(attacker);
+      const tick = processEndOfRoundStatuses(
+        attacker,
+        attackerSpecies,
+        activeDefenseMode,
+        { weather: activeWeather, terrain: activeBattlefield.terrain },
+      );
       let updated = tick.updatedPokemon;
       if (
         activeWeather === 'rain' &&
@@ -1006,7 +1107,12 @@ export function ArenaTab({ data }: ArenaTabProps) {
       defenderSpecies &&
       defenderRefId !== attackerRefId
     ) {
-      const tick = processEndOfRoundStatuses(defender);
+      const tick = processEndOfRoundStatuses(
+        defender,
+        defenderSpecies,
+        activeDefenseMode,
+        { weather: activeWeather, terrain: activeBattlefield.terrain },
+      );
       let updated = tick.updatedPokemon;
       if (
         activeWeather === 'rain' &&
@@ -1059,12 +1165,31 @@ export function ArenaTab({ data }: ArenaTabProps) {
 
   const handleAttemptCapture = () => {
     if (!defender || !defenderSpecies) return;
+    const normTrainer = normalizeTrainer(trainer);
+    const owned = getInventoryCount(normTrainer, effectiveBallId);
+    if (consumeBallFromBag && owned <= 0) {
+      setAddedCaughtMsg(
+        `Nessuna ${POKEBALL_CONFIGS[effectiveBallId].nameIt} nello Zaino! Acquista dal Pokémarket o disattiva "Consuma dallo Zaino".`,
+      );
+      return;
+    }
+
     const res = attemptCapture(defender, defenderSpecies, effectiveBallId, {
       inCave,
       isNight,
+      inWater,
       round: activeArena.round,
       defenseMode: activeDefenseMode,
     });
+
+    if (consumeBallFromBag) {
+      const delta = getBallConsumptionDelta(res.outcome);
+      if (delta !== 0) {
+        const nextTrainer = adjustInventory(normTrainer, effectiveBallId, delta);
+        updateTrainer({ inventory: nextTrainer.inventory });
+      }
+    }
+
     setAddedCaughtMsg(null);
     patchLiveBattle({ captureResult: res });
     logCombatEvent('capture', res.summaryText);
@@ -1072,21 +1197,19 @@ export function ArenaTab({ data }: ArenaTabProps) {
 
   const handleAddCaughtToTeam = () => {
     if (!effectiveCaptureResult?.caughtPokemon || !defender) return;
-    const res = addPokemonToTeam(effectiveCaptureResult.caughtPokemon);
-    if (res.ok) {
-      if (defender.isWild) {
-        if (isLive) {
-          void removeRoomWild(defender.instanceId);
-        } else {
-          removeWildPokemon(defender.instanceId);
-        }
+    const res = addCapturedPokemon(effectiveCaptureResult.caughtPokemon);
+    if (defender.isWild) {
+      if (isLive) {
+        void removeRoomWild(defender.instanceId);
+      } else {
+        removeWildPokemon(defender.instanceId);
       }
-      setAddedCaughtMsg(
-        `${effectiveCaptureResult.caughtPokemon.nickname} aggiunto alla tua squadra!`,
-      );
-    } else {
-      setAddedCaughtMsg(res.reason ?? 'Squadra piena (6/6).');
     }
+    setAddedCaughtMsg(
+      res.destination === 'team'
+        ? `${effectiveCaptureResult.caughtPokemon.nickname} aggiunto alla tua squadra!`
+        : `Squadra piena (6/6): ${effectiveCaptureResult.caughtPokemon.nickname} trasferito al Box / PC!`,
+    );
   };
 
   const renderCombatantCard = (
@@ -1525,6 +1648,54 @@ export function ArenaTab({ data }: ArenaTabProps) {
                   Infliggi
                 </button>
               </div>
+              {(() => {
+                const normTrainer = normalizeTrainer(trainer);
+                const usable = data.items.filter(
+                  (it) =>
+                    it.inBattleUsable &&
+                    (it.category === 'healing' ||
+                      it.category === 'status' ||
+                      it.category === 'berry') &&
+                    getInventoryCount(normTrainer, it.id) > 0,
+                );
+                if (usable.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Zaino:
+                    </span>
+                    {usable.slice(0, 5).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          const res = applyItemToPokemon(
+                            normTrainer,
+                            pkmn,
+                            sp,
+                            item,
+                            activeDefenseMode,
+                            { inBattle: true, consumeFromBag: true },
+                          );
+                          if (res.ok) {
+                            updateTrainer({
+                              inventory: res.updatedTrainer.inventory,
+                            });
+                            mutateCombatantPokemon(
+                              pkmnTargetId,
+                              res.updatedPokemon,
+                            );
+                          }
+                          logCombatEvent('info', res.messageIt);
+                        }}
+                        className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                      >
+                        {item.nameIt} (×{getInventoryCount(normTrainer, item.id)})
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           </>
         ) : (
@@ -1594,6 +1765,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
         shieldActive={effectiveShieldActive}
         extraDice={effectiveExtraDice}
         hasClashMove={Boolean(clashMove)}
+        hideEnemyDetails={Boolean(isLive && roomDoc?.hideEnemyDetails)}
         onSelectMove={(id) => patchLiveBattle({ selectedMoveId: id })}
         onUseMove={() => handleRollAccuracy(true)}
         onReaction={handleReaction}
@@ -1739,6 +1911,307 @@ export function ArenaTab({ data }: ArenaTabProps) {
           </button>
         </div>
       </div>
+
+      {/* Blocco 4: Campo, Barriere, Trappole, Multi-Colpo, 2 Turni, Reazioni & Fuga */}
+      <details className="rounded-2xl border border-[#283142] bg-[#151922] px-4 py-3 text-xs">
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-bold text-slate-200">
+          <span>
+            Combattimento Avanzato — Campo, Barriere, Trappole, Reazioni &amp; Fuga
+          </span>
+          <span className="text-[11px] font-normal text-slate-400">
+            {TERRAIN_LABELS_IT[activeBattlefield.terrain]}
+            {activeBattlefield.defenderScreens.length > 0
+              ? ` • Barriere: ${activeBattlefield.defenderScreens.length}`
+              : ''}
+            {activeBattlefield.defenderHazards.length > 0
+              ? ` • Trappole: ${activeBattlefield.defenderHazards.length}`
+              : ''}
+          </span>
+        </summary>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#283142] pt-3 md:grid-cols-3">
+          {/* Terrain & Screens */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+            <label
+              htmlFor="arena-terrain"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+            >
+              Campo Attivo (Terrain)
+            </label>
+            <select
+              id="arena-terrain"
+              value={activeBattlefield.terrain}
+              onChange={(e) =>
+                patchBattlefield({ terrain: e.target.value as TerrainId })
+              }
+              className="w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+            >
+              {(['none', 'grassy', 'electric', 'psychic', 'misty'] as TerrainId[]).map(
+                (t) => (
+                  <option key={t} value={t}>
+                    {TERRAIN_LABELS_IT[t]}
+                  </option>
+                ),
+              )}
+            </select>
+
+            <div className="pt-1">
+              <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Barriere sul Difensore
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['reflect', 'light-screen', 'aurora-veil'] as ScreenId[]).map(
+                  (sc) => {
+                    const active = activeBattlefield.defenderScreens.includes(sc);
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? activeBattlefield.defenderScreens.filter((x) => x !== sc)
+                            : [...activeBattlefield.defenderScreens, sc];
+                          patchBattlefield({ defenderScreens: next });
+                        }}
+                        className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
+                          active
+                            ? 'border border-sky-400 bg-sky-500/20 text-sky-100'
+                            : 'border border-[#303a4f] bg-[#151922] text-slate-300'
+                        }`}
+                      >
+                        {SCREEN_LABELS_IT[sc]}
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Entry Hazards */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Trappole d&apos;Ingresso (Lato Difensore)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                ['stealth-rock', 'spikes', 'toxic-spikes', 'sticky-web'] as EntryHazardId[]
+              ).map((hz) => {
+                const active = activeBattlefield.defenderHazards.includes(hz);
+                return (
+                  <button
+                    key={hz}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? activeBattlefield.defenderHazards.filter((x) => x !== hz)
+                        : [...activeBattlefield.defenderHazards, hz];
+                      patchBattlefield({ defenderHazards: next });
+                    }}
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
+                      active
+                        ? 'border border-amber-400 bg-amber-500/20 text-amber-100'
+                        : 'border border-[#303a4f] bg-[#151922] text-slate-300'
+                    }`}
+                  >
+                    {HAZARD_LABELS_IT[hz]}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              disabled={
+                !defender ||
+                !defenderRefId ||
+                !defenderSpecies ||
+                activeBattlefield.defenderHazards.length === 0
+              }
+              onClick={() => {
+                if (!defender || !defenderRefId || !defenderSpecies) return;
+                const res = resolveEntryHazardsOnSwitch(
+                  defender,
+                  defenderSpecies,
+                  activeBattlefield.defenderHazards,
+                  data.typeChart,
+                  activeDefenseMode,
+                );
+                mutateCombatantPokemon(defenderRefId, res.updatedPokemon);
+                if (res.dexModifierDelta < 0) {
+                  if (isLive) {
+                    void applyRoomMoveStatChange('defender', 'dexterity', -1);
+                  } else {
+                    applyArenaMoveStatChange('defender', 'dexterity', -1);
+                  }
+                }
+                if (res.events.length > 0) {
+                  logCombatEvent('status', res.events.join(' • '));
+                }
+              }}
+              className="w-full rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
+            >
+              Applica Trappole all&apos;Ingresso del Difensore
+            </button>
+          </div>
+
+          {/* Multi-Hit, 2-Turn, Reaction Moves & Flee */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Azioni Speciali (Multi-Colpo / 2 Turni / Reazioni / Fuga)
+            </div>
+
+            {selectedMove && detectMoveMultiHit(selectedMove) > 1 && attacker && attackerSpecies && defender && defenderSpecies && defenderRefId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const maxHits = detectMoveMultiHit(selectedMove);
+                  const res = resolveMultiHitAttack(
+                    {
+                      attacker,
+                      attackerSpecies,
+                      move: selectedMove,
+                      defender,
+                      actionNumber: activeArena.attackerActionNumber,
+                      defenseMode: activeDefenseMode,
+                      attackerModifiers: activeArena.attackerModifiers,
+                      ignoredPainSuccesses: attackerIgnoredPain,
+                      extraDice: effectiveExtraDice,
+                      weather: activeWeather,
+                    },
+                    {
+                      attacker,
+                      attackerSpecies,
+                      defender,
+                      defenderSpecies,
+                      move: selectedMove,
+                      defenseMode: activeDefenseMode,
+                      attackerModifiers: activeArena.attackerModifiers,
+                      defenderModifiers: activeArena.defenderModifiers,
+                      ignoredPainSuccesses: attackerIgnoredPain,
+                      holdBackHalf: effectiveHoldBackHalf,
+                      shieldReduction: effectiveShieldActive
+                        ? (selectedMove.shieldReduction ?? 3)
+                        : 0,
+                      weather: activeWeather,
+                      terrain: activeBattlefield.terrain,
+                      defenderScreens: activeBattlefield.defenderScreens,
+                    },
+                    maxHits,
+                    data.typeChart,
+                  );
+                  if (res.totalDamage > 0) {
+                    const applied = applyDamageToPokemon(
+                      defender,
+                      defenderSpecies,
+                      res.totalDamage,
+                      activeDefenseMode,
+                    );
+                    mutateCombatantPokemon(defenderRefId, applied.updatedPokemon);
+                  }
+                  logCombatEvent(
+                    'attack',
+                    `Multi-Colpo ${selectedMove.nameIt} (×${res.hitsAttempted}): ${res.hitsLanded} colpi a segno, ${res.totalDamage} danni totali. ${res.perHitLogs.join(' | ')}`,
+                  );
+                }}
+                className="w-full rounded-lg bg-[#e5484d] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#f2555a]"
+              >
+                Risolvi Multi-Colpo ({selectedMove.nameIt} ×
+                {detectMoveMultiHit(selectedMove)})
+              </button>
+            )}
+
+            {selectedMove && detectMoveTwoTurn(selectedMove) && attacker && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-purple-500/35 bg-purple-500/10 px-2.5 py-1.5 text-[11px] text-purple-200">
+                <span>
+                  {activeBattlefield.attackerChargingMoveId === selectedMove.id
+                    ? `Pronto a rilasciare ${selectedMove.nameIt}!`
+                    : `${selectedMove.nameIt} (${
+                        detectMoveTwoTurn(selectedMove) === 'outOfRange'
+                          ? 'Fuori Tiro'
+                          : detectMoveTwoTurn(selectedMove) === 'recharge'
+                            ? 'Ricarica'
+                            : 'Caricata 2 Turni'
+                      })`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isCharging =
+                      activeBattlefield.attackerChargingMoveId ===
+                      selectedMove.id;
+                    patchBattlefield({
+                      attackerChargingMoveId: isCharging
+                        ? null
+                        : selectedMove.id,
+                    });
+                    logCombatEvent(
+                      'info',
+                      isCharging
+                        ? `${attacker.nickname} rilascia ${selectedMove.nameIt}!`
+                        : `${attacker.nickname} inizia a caricare ${selectedMove.nameIt} (Turno 1/2).`,
+                    );
+                  }}
+                  className="rounded bg-purple-500/30 px-2 py-0.5 font-bold text-purple-100 hover:bg-purple-500/45"
+                >
+                  {activeBattlefield.attackerChargingMoveId === selectedMove.id
+                    ? 'Rilascia'
+                    : 'Carica'}
+                </button>
+              </div>
+            )}
+
+            {/* Defender Reaction Moves */}
+            {defender &&
+              (() => {
+                const reactMoves = defender.knownMoveIds
+                  .map((id) => data.movesMap[id])
+                  .filter((m): m is MoveData =>
+                    Boolean(m && (m.reaction || m.lateReaction)),
+                  );
+                if (reactMoves.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-1">
+                    {reactMoves.map((rm) => (
+                      <button
+                        key={rm.id}
+                        type="button"
+                        onClick={() => {
+                          if (rm.isShield) {
+                            patchLiveBattle({ shieldActive: true });
+                          }
+                          logCombatEvent(
+                            'reaction',
+                            `${defender.nickname} usa Reazione ${rm.nameIt} (${
+                              rm.reaction
+                                ? `Reazione ${rm.reaction}`
+                                : `Reazione Tardiva ${rm.lateReaction}`
+                            })${rm.isShield ? ` — Scudo −${rm.shieldReduction ?? 3} danni attivo!` : ''}.`,
+                          );
+                        }}
+                        className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        Reaz: {rm.nameIt}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+
+            <button
+              type="button"
+              disabled={!attacker || !defender}
+              onClick={() => {
+                if (!attacker || !defender) return;
+                const flee = rollFleeAttempt(attacker, defender);
+                logCombatEvent('info', flee.summaryText);
+              }}
+              className="w-full rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-[#262f40] disabled:opacity-40"
+            >
+              Tenta Fuga (Des + Atletica/Furtività)
+            </button>
+          </div>
+        </div>
+      </details>
 
       {isLive && roomDoc && (
         <div
@@ -2326,37 +2799,65 @@ export function ArenaTab({ data }: ArenaTabProps) {
                     }}
                     className="w-full rounded-lg border border-[#303a4f] bg-[#10141c] px-3 py-2 text-sm text-slate-100"
                   >
-                    {BALL_IDS.map((id) => (
-                      <option key={id} value={id}>
-                        {POKEBALL_CONFIGS[id].nameIt} —{' '}
-                        {POKEBALL_CONFIGS[id].descriptionIt}
-                      </option>
-                    ))}
+                    {BALL_IDS.map((id) => {
+                      const owned = getInventoryCount(
+                        normalizeTrainer(trainer),
+                        id,
+                      );
+                      return (
+                        <option key={id} value={id}>
+                          {POKEBALL_CONFIGS[id].nameIt} (×{owned}) —{' '}
+                          {POKEBALL_CONFIGS[id].descriptionIt}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
-                {effectiveBallId === 'dusk-ball' && (
-                  <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={consumeBallFromBag}
+                      onChange={(e) => setConsumeBallFromBag(e.target.checked)}
+                      className="h-4 w-4 rounded accent-emerald-400"
+                    />
+                    <span>Consuma Ball dallo Zaino</span>
+                  </label>
+                  {effectiveBallId === 'dusk-ball' && (
+                    <>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={inCave}
+                          onChange={(e) => setInCave(e.target.checked)}
+                          className="h-4 w-4 rounded accent-amber-400"
+                        />
+                        <span>Caverna (+4)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={isNight}
+                          onChange={(e) => setIsNight(e.target.checked)}
+                          className="h-4 w-4 rounded accent-amber-400"
+                        />
+                        <span>Notte (+5)</span>
+                      </label>
+                    </>
+                  )}
+                  {effectiveBallId === 'dive-ball' && (
                     <label className="inline-flex items-center gap-1.5">
                       <input
                         type="checkbox"
-                        checked={inCave}
-                        onChange={(e) => setInCave(e.target.checked)}
-                        className="h-4 w-4 rounded accent-amber-400"
+                        checked={inWater}
+                        onChange={(e) => setInWater(e.target.checked)}
+                        className="h-4 w-4 rounded accent-sky-400"
                       />
-                      <span>In Caverna (+4 dadi)</span>
+                      <span>In Acqua (+4 dadi)</span>
                     </label>
-                    <label className="inline-flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={isNight}
-                        onChange={(e) => setIsNight(e.target.checked)}
-                        className="h-4 w-4 rounded accent-amber-400"
-                      />
-                      <span>Notte (+5 dadi)</span>
-                    </label>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 <div className="flex items-center justify-between rounded-lg border border-[#283142] bg-[#10141c] px-3 py-2 text-xs">
                   <span className="font-mono-num text-slate-200">

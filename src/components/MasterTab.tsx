@@ -3,6 +3,10 @@ import {
   BookmarkPlus,
   Crown,
   Dices,
+  Eye,
+  EyeOff,
+  Gift,
+  Play,
   Radio,
   RefreshCw,
   Swords,
@@ -15,9 +19,14 @@ import {
   calculateDerivedStats,
   generateWildPokemon,
   getEffectiveAttributeMax,
+  rollInitiative,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
-import { makeCombatantRef } from '../services/roomHelpers';
+import {
+  buildRoomCombatants,
+  makeCombatantRef,
+  type InitiativeEntry,
+} from '../services/roomHelpers';
 import { useGameStore } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
 import type {
@@ -70,6 +79,7 @@ const SKILL_LABELS: Record<PokemonSkillKey, string> = {
 
 export function MasterTab({ data }: MasterTabProps) {
   const defenseMode = useGameStore((s) => s.defenseMode);
+  const team = useGameStore((s) => s.team);
   const wildRoster = useGameStore((s) => s.wildRoster);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
   const setRoomDialogOpen = useGameStore((s) => s.setRoomDialogOpen);
@@ -82,11 +92,18 @@ export function MasterTab({ data }: MasterTabProps) {
   const roomStatus = useRoomStore((s) => s.status);
   const roomCode = useRoomStore((s) => s.roomCode);
   const roomDoc = useRoomStore((s) => s.roomDoc);
+  const roomPlayerId = useRoomStore((s) => s.playerId);
   const addRoomWild = useRoomStore((s) => s.addRoomWild);
   const removeRoomWild = useRoomStore((s) => s.removeRoomWild);
   const sendRoomWildToArena = useRoomStore((s) => s.sendRoomWildToArena);
   const setRoomAttacker = useRoomStore((s) => s.setRoomAttacker);
   const setRoomDefender = useRoomStore((s) => s.setRoomDefender);
+  const updateRoomPokemon = useRoomStore((s) => s.updateRoomPokemon);
+  const setRoomInitiativeOrder = useRoomStore((s) => s.setRoomInitiativeOrder);
+  const setRoomHideEnemyDetails = useRoomStore(
+    (s) => s.setRoomHideEnemyDetails,
+  );
+  const grantRoomPlayerReward = useRoomStore((s) => s.grantRoomPlayerReward);
 
   const isLive = Boolean(
     roomCode &&
@@ -96,6 +113,84 @@ export function MasterTab({ data }: MasterTabProps) {
   const activeDefenseMode =
     isLive && roomDoc ? roomDoc.defenseMode : defenseMode;
   const activeWildRoster = isLive && roomDoc ? roomDoc.wildRoster : wildRoster;
+
+  const [localInitOrder, setLocalInitOrder] = useState<InitiativeEntry[]>([]);
+  const [localTurnIndex, setLocalTurnIndex] = useState<number>(0);
+  const [rewardItemId, setRewardItemId] = useState<string>(
+    data.items[0]?.id ?? 'poke-ball',
+  );
+  const [masterToast, setMasterToast] = useState<string | null>(null);
+
+  const activeInitOrder =
+    isLive && roomDoc?.initiativeOrder
+      ? roomDoc.initiativeOrder
+      : localInitOrder;
+  const activeTurnIndex =
+    isLive && typeof roomDoc?.activeTurnIndex === 'number'
+      ? roomDoc.activeTurnIndex
+      : localTurnIndex;
+
+  const handleRollAllInitiative = () => {
+    const entries: InitiativeEntry[] = [];
+    if (isLive && roomDoc) {
+      const all = buildRoomCombatants(roomDoc, roomPlayerId);
+      for (const c of all) {
+        const sp = data.speciesMap[c.pokemon.speciesId];
+        if (!sp) continue;
+        const dv = calculateDerivedStats(c.pokemon, sp, activeDefenseMode);
+        const r = rollInitiative(dv.baseInitiative);
+        entries.push({
+          refId: c.refId,
+          name: c.pokemon.nickname,
+          ownerName: c.ownerName,
+          initiative: r.total,
+          isWild: c.ownerId === 'wild',
+        });
+      }
+    } else {
+      for (const p of team) {
+        const sp = data.speciesMap[p.speciesId];
+        if (!sp) continue;
+        const dv = calculateDerivedStats(p, sp, activeDefenseMode);
+        entries.push({
+          refId: p.instanceId,
+          name: p.nickname,
+          ownerName: 'Squadra',
+          initiative: rollInitiative(dv.baseInitiative).total,
+          isWild: false,
+        });
+      }
+      for (const w of wildRoster) {
+        const sp = data.speciesMap[w.speciesId];
+        if (!sp) continue;
+        const dv = calculateDerivedStats(w, sp, activeDefenseMode);
+        entries.push({
+          refId: w.instanceId,
+          name: w.nickname,
+          ownerName: 'Selvatico',
+          initiative: rollInitiative(dv.baseInitiative).total,
+          isWild: true,
+        });
+      }
+    }
+    entries.sort((a, b) => b.initiative - a.initiative);
+    if (isLive) {
+      void setRoomInitiativeOrder(entries, 0);
+    } else {
+      setLocalInitOrder(entries);
+      setLocalTurnIndex(0);
+    }
+  };
+
+  const handleNextTurn = () => {
+    if (activeInitOrder.length === 0) return;
+    const nextIdx = (activeTurnIndex + 1) % activeInitOrder.length;
+    if (isLive) {
+      void setRoomInitiativeOrder(activeInitOrder, nextIdx);
+    } else {
+      setLocalTurnIndex(nextIdx);
+    }
+  };
 
   const initialSpecies = data.speciesMap.pidgey ?? data.pokedex[0];
   const [speciesId, setSpeciesId] = useState<string>(initialSpecies.id);
@@ -419,32 +514,99 @@ export function MasterTab({ data }: MasterTabProps) {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#283142] bg-[#10141c] px-3.5 py-2.5 text-xs text-slate-300">
-              <strong>Abilità:</strong>{' '}
-              {data.abilitiesMap[preview.abilityId]?.nameIt ?? preview.abilityId}{' '}
-              — {data.abilitiesMap[preview.abilityId]?.effectIt} •{' '}
-              <strong>Natura:</strong> {preview.nature}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="rounded-xl border border-[#283142] bg-[#10141c] p-2.5 text-xs">
+                <label
+                  htmlFor="master-preview-ability"
+                  className="mb-1 block font-semibold text-slate-400"
+                >
+                  Abilità (modificabile)
+                </label>
+                <select
+                  id="master-preview-ability"
+                  value={preview.abilityId}
+                  onChange={(e) =>
+                    setPreview((p) => ({ ...p, abilityId: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                >
+                  {previewSpecies.abilities.map((abId) => (
+                    <option key={abId} value={abId}>
+                      {data.abilitiesMap[abId]?.nameIt ?? abId}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rounded-xl border border-[#283142] bg-[#10141c] p-2.5 text-xs">
+                <label
+                  htmlFor="master-preview-held"
+                  className="mb-1 block font-semibold text-slate-400"
+                >
+                  Strumento Tenuto (opzionale)
+                </label>
+                <select
+                  id="master-preview-held"
+                  value={preview.heldItem ?? ''}
+                  onChange={(e) =>
+                    setPreview((p) => ({
+                      ...p,
+                      heldItem: e.target.value || undefined,
+                    }))
+                  }
+                  className="w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                >
+                  <option value="">— Nessuno —</option>
+                  {data.items
+                    .filter((it) => it.category === 'held')
+                    .map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.nameIt}
+                      </option>
+                    ))}
+                </select>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Attributi Generati
+                  Attributi (modificabili a mano)
                 </h3>
-                {PHYSICAL_ATTRS.map(({ key, label }) => (
-                  <DotTrack
-                    key={key}
-                    label={label}
-                    value={preview.attributes[key]}
-                    min={previewSpecies.attributes[key].min}
-                    max={getEffectiveAttributeMax(
-                      previewSpecies,
-                      preview.rank,
-                      key,
-                    )}
-                    readOnly
-                  />
-                ))}
+                {PHYSICAL_ATTRS.map(({ key, label }) => {
+                  const cap = getEffectiveAttributeMax(
+                    previewSpecies,
+                    preview.rank,
+                    key,
+                  );
+                  const minVal = previewSpecies.attributes[key].min;
+                  return (
+                    <DotTrack
+                      key={key}
+                      label={label}
+                      value={preview.attributes[key]}
+                      min={minVal}
+                      max={cap}
+                      onDecrement={() =>
+                        setPreview((p) => ({
+                          ...p,
+                          attributes: {
+                            ...p.attributes,
+                            [key]: Math.max(minVal, p.attributes[key] - 1),
+                          },
+                        }))
+                      }
+                      onIncrement={() =>
+                        setPreview((p) => ({
+                          ...p,
+                          attributes: {
+                            ...p.attributes,
+                            [key]: Math.min(cap, p.attributes[key] + 1),
+                          },
+                        }))
+                      }
+                    />
+                  );
+                })}
               </div>
 
               <div className="space-y-3">
@@ -588,17 +750,150 @@ export function MasterTab({ data }: MasterTabProps) {
         )}
       </section>
 
-      {/* Live Room Participants Overview for Master */}
+      {/* Multi-Combatant Initiative Tracker */}
+      <section
+        aria-label="Tracker Iniziativa Multi-Combattente"
+        className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
+              <Dices className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <span>Tracker Iniziativa &amp; Ordine Turni</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Tira l&apos;Iniziativa per tutti i Pokémon attivi in sessione e gestisci
+              l&apos;ordine dei turni{isLive ? ' (sincronizzato Live)' : ''}.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRollAllInitiative}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tira Iniziativa Tutti</span>
+            </button>
+            {activeInitOrder.length > 0 && (
+              <button
+                type="button"
+                onClick={handleNextTurn}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Turno Successivo</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {activeInitOrder.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Clicca &quot;Tira Iniziativa Tutti&quot; per generare l&apos;ordine di
+            turno della scena.
+          </p>
+        ) : (
+          <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {activeInitOrder.map((entry, idx) => {
+              const isCurrent = idx === activeTurnIndex;
+              return (
+                <li
+                  key={`${entry.refId}-${idx}`}
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    isCurrent
+                      ? 'border-emerald-400 bg-emerald-500/15 text-emerald-100'
+                      : 'border-[#283142] bg-[#10141c] text-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono-num font-bold text-amber-300">
+                        #{idx + 1}
+                      </span>
+                      <span className="truncate font-bold">{entry.name}</span>
+                      {isCurrent && (
+                        <span className="rounded bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                          TURNO
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {entry.ownerName}
+                    </div>
+                  </div>
+                  <span className="font-mono-num rounded-md bg-[#151922] px-2 py-1 text-sm font-bold text-amber-200">
+                    {entry.initiative}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </section>
+
+      {/* Live Room Participants Overview & Controls for Master */}
       {isLive && roomDoc && (
         <section
           aria-label="Partecipanti nella Stanza"
           className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
               <Users className="h-4 w-4 text-sky-400" aria-hidden="true" />
-              <span>Partecipanti nella Stanza ({roomParticipants.length})</span>
+              <span>Controlli Live Partecipanti ({roomParticipants.length})</span>
             </h2>
+
+            <button
+              type="button"
+              onClick={() =>
+                void setRoomHideEnemyDetails(!roomDoc.hideEnemyDetails)
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                roomDoc.hideEnemyDetails
+                  ? 'border-purple-400 bg-purple-500/20 text-purple-100'
+                  : 'border-[#303a4f] bg-[#10141c] text-slate-300 hover:bg-[#1c222e]'
+              }`}
+            >
+              {roomDoc.hideEnemyDetails ? (
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {roomDoc.hideEnemyDetails
+                  ? 'PS Nemici Nascosti ai Giocatori'
+                  : 'PS Nemici Visibili ai Giocatori'}
+              </span>
+            </button>
+          </div>
+
+          {masterToast && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+              {masterToast}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#283142] bg-[#10141c] px-3 py-2 text-xs">
+            <Gift className="h-4 w-4 text-amber-400" aria-hidden="true" />
+            <label
+              htmlFor="master-reward-item"
+              className="font-semibold text-slate-300"
+            >
+              Oggetto da assegnare:
+            </label>
+            <select
+              id="master-reward-item"
+              value={rewardItemId}
+              onChange={(e) => setRewardItemId(e.target.value)}
+              className="rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1 text-xs text-slate-100"
+            >
+              {data.items.map((it) => (
+                <option key={it.id} value={it.id}>
+                  {it.nameIt}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -623,9 +918,39 @@ export function MasterTab({ data }: MasterTabProps) {
                     </span>
                     <RankBadge rank={p.trainerRank} />
                   </div>
-                  <span className="font-mono-num text-xs text-slate-400">
-                    {p.team.length} Pokémon
-                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void grantRoomPlayerReward(p.playerId, {
+                          moneyDelta: 500,
+                        });
+                        setMasterToast(
+                          `+₽500 assegnati a ${p.trainerName}.`,
+                        );
+                      }}
+                      className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      +₽500
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void grantRoomPlayerReward(p.playerId, {
+                          itemId: rewardItemId,
+                          itemQty: 1,
+                        });
+                        setMasterToast(
+                          `+1 ${
+                            data.itemsMap[rewardItemId]?.nameIt ?? rewardItemId
+                          } assegnato a ${p.trainerName}.`,
+                        );
+                      }}
+                      className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      +Oggetto
+                    </button>
+                  </div>
                 </div>
 
                 {p.team.length === 0 ? (
@@ -637,6 +962,7 @@ export function MasterTab({ data }: MasterTabProps) {
                       const stats = sp
                         ? calculateDerivedStats(pkmn, sp, activeDefenseMode)
                         : null;
+                      const maxHp = stats?.maxHp ?? pkmn.currentHp;
                       const refId = makeCombatantRef(
                         p.playerId,
                         pkmn.instanceId,
@@ -659,11 +985,47 @@ export function MasterTab({ data }: MasterTabProps) {
                             </span>
                             <RankBadge rank={pkmn.rank} />
                             <span className="font-mono-num text-slate-400">
-                              PS {pkmn.currentHp}/
-                              {stats?.maxHp ?? pkmn.currentHp}
+                              PS {pkmn.currentHp}/{maxHp} • PA {pkmn.trainingPoints}
                             </span>
                           </div>
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateRoomPokemon(refId, (prev) => ({
+                                  ...prev,
+                                  trainingPoints: prev.trainingPoints + 1,
+                                }))
+                              }
+                              className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                            >
+                              +1 PA
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateRoomPokemon(refId, (prev) => ({
+                                  ...prev,
+                                  currentHp: Math.max(0, prev.currentHp - 1),
+                                }))
+                              }
+                              className="rounded border border-red-500/35 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-red-200 hover:bg-red-500/20"
+                            >
+                              −1 PS
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updateRoomPokemon(refId, (prev) => ({
+                                  ...prev,
+                                  currentHp: maxHp,
+                                  statuses: [],
+                                }))
+                              }
+                              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                            >
+                              Cura
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

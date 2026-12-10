@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { applyNonStackingStatChange } from '../engine';
+import { applyNonStackingStatChange, normalizeTrainer } from '../engine';
 import type {
   AppSavePayload,
   ArenaState,
@@ -24,7 +24,7 @@ export interface LiveSessionBackup {
 }
 
 function createInitialTrainer(): Trainer {
-  return {
+  return normalizeTrainer({
     name: 'Alex',
     ageGroup: 'teen',
     rank: 'rookie',
@@ -35,9 +35,23 @@ function createInitialTrainer(): Trainer {
     vitality: 2,
     insight: 2,
     throwSkill: 2,
+    socialAttributes: {
+      tough: 2,
+      cool: 2,
+      beauty: 1,
+      cute: 2,
+      clever: 2,
+    },
+    skills: {
+      throw: 2,
+      alert: 2,
+      athletic: 2,
+      nature: 2,
+      empathy: 2,
+    },
     money: 2000,
     badges: 0,
-  };
+  });
 }
 
 function createInitialTeam(): PokemonInstance[] {
@@ -183,6 +197,7 @@ interface GameStoreState {
   weather: WeatherId;
   trainer: Trainer;
   team: PokemonInstance[];
+  box: PokemonInstance[];
   selectedTeamId: string | null;
   wildRoster: PokemonInstance[];
   arena: ArenaState;
@@ -203,7 +218,16 @@ interface GameStoreState {
 
   setSelectedTeamId: (id: string | null) => void;
   addPokemonToTeam: (pokemon: PokemonInstance) => { ok: boolean; reason?: string };
+  addCapturedPokemon: (
+    pokemon: PokemonInstance,
+  ) => { destination: 'team' | 'box' };
   removePokemonFromTeam: (instanceId: string) => void;
+  addPokemonToBox: (pokemon: PokemonInstance) => void;
+  removePokemonFromBox: (instanceId: string) => void;
+  movePokemonToBox: (instanceId: string) => void;
+  movePokemonToTeam: (
+    instanceId: string,
+  ) => { ok: boolean; reason?: string };
   updatePokemon: (
     instanceId: string,
     updater:
@@ -236,6 +260,7 @@ interface GameStoreState {
     debuff: number;
   };
   resetArenaModifiers: (side: 'attacker' | 'defender') => void;
+  updateArenaBattlefield: (patch: Partial<import('../types').BattlefieldState>) => void;
   advanceArenaRound: () => void;
   resetArenaEncounter: () => void;
   appendCombatLog: (
@@ -259,6 +284,7 @@ export function selectPersistedState(state: GameStoreState) {
     weather: state.weather,
     trainer: state.liveBackup?.trainer ?? state.trainer,
     team: state.liveBackup?.team ?? state.team,
+    box: state.box,
     selectedTeamId: state.liveBackup
       ? state.liveBackup.selectedTeamId
       : state.selectedTeamId,
@@ -278,6 +304,7 @@ export const useGameStore = create<GameStoreState>()(
       weather: 'none',
       trainer: createInitialTrainer(),
       team: createInitialTeam(),
+      box: [],
       selectedTeamId: 'starter-bulbasaur',
       wildRoster: createInitialWildRoster(),
       arena: createInitialArena(),
@@ -351,7 +378,28 @@ export const useGameStore = create<GameStoreState>()(
       setDefenseMode: (mode) => set({ defenseMode: mode }),
       setWeather: (weather) => set({ weather }),
       updateTrainer: (patch) =>
-        set((state) => ({ trainer: { ...state.trainer, ...patch } })),
+        set((state) => {
+          const prev = normalizeTrainer(state.trainer);
+          const mergedSkills = {
+            ...(prev.skills ?? {}),
+            ...(patch.skills ?? {}),
+          };
+          if (typeof patch.throwSkill === 'number' && patch.skills?.throw === undefined) {
+            mergedSkills.throw = patch.throwSkill;
+          }
+          const nextThrow =
+            typeof mergedSkills.throw === 'number'
+              ? mergedSkills.throw
+              : (patch.throwSkill ?? prev.throwSkill);
+          return {
+            trainer: normalizeTrainer({
+              ...prev,
+              ...patch,
+              skills: mergedSkills,
+              throwSkill: nextThrow,
+            }),
+          };
+        }),
 
       setSelectedTeamId: (id) => set({ selectedTeamId: id }),
 
@@ -366,6 +414,65 @@ export const useGameStore = create<GameStoreState>()(
         set({
           team: [...current, pokemon],
           selectedTeamId: pokemon.instanceId,
+        });
+        return { ok: true };
+      },
+
+      addCapturedPokemon: (pokemon) => {
+        const current = get().team;
+        if (current.length < 6) {
+          set({
+            team: [...current, pokemon],
+            selectedTeamId: pokemon.instanceId,
+          });
+          return { destination: 'team' };
+        }
+        set((state) => ({
+          box: [pokemon, ...state.box],
+        }));
+        return { destination: 'box' };
+      },
+
+      addPokemonToBox: (pokemon) =>
+        set((state) => ({
+          box: [pokemon, ...state.box],
+        })),
+
+      removePokemonFromBox: (instanceId) =>
+        set((state) => ({
+          box: state.box.filter((p) => p.instanceId !== instanceId),
+        })),
+
+      movePokemonToBox: (instanceId) =>
+        set((state) => {
+          const found = state.team.find((p) => p.instanceId === instanceId);
+          if (!found) return {};
+          const nextTeam = state.team.filter((p) => p.instanceId !== instanceId);
+          const nextSelected =
+            state.selectedTeamId === instanceId
+              ? (nextTeam[0]?.instanceId ?? null)
+              : state.selectedTeamId;
+          return {
+            team: nextTeam,
+            box: [found, ...state.box],
+            selectedTeamId: nextSelected,
+          };
+        }),
+
+      movePokemonToTeam: (instanceId) => {
+        const state = get();
+        if (state.team.length >= 6) {
+          return {
+            ok: false,
+            reason: 'Squadra al completo (max 6 Pokémon): deposita prima qualcuno nel Box.',
+          };
+        }
+        const found = state.box.find((p) => p.instanceId === instanceId);
+        if (!found) return { ok: false, reason: 'Pokémon non trovato nel Box.' };
+        set({
+          box: state.box.filter((p) => p.instanceId !== instanceId),
+          team: [...state.team, found],
+          selectedTeamId: found.instanceId,
         });
         return { ok: true };
       },
@@ -583,6 +690,26 @@ export const useGameStore = create<GameStoreState>()(
           },
         })),
 
+      updateArenaBattlefield: (patch) =>
+        set((state) => {
+          const prev = state.arena.battlefield ?? {
+            terrain: 'none',
+            attackerHazards: [],
+            defenderHazards: [],
+            attackerScreens: [],
+            defenderScreens: [],
+          };
+          return {
+            arena: {
+              ...state.arena,
+              battlefield: {
+                ...prev,
+                ...patch,
+              },
+            },
+          };
+        }),
+
       advanceArenaRound: () =>
         set((state) => ({
           arena: {
@@ -641,6 +768,7 @@ export const useGameStore = create<GameStoreState>()(
           defenseMode: state.defenseMode,
           trainer: state.liveBackup?.trainer ?? state.trainer,
           team: state.liveBackup?.team ?? state.team,
+          box: state.box,
           wildRoster: state.wildRoster,
         };
         return JSON.stringify(payload, null, 2);
@@ -680,6 +808,7 @@ export const useGameStore = create<GameStoreState>()(
           }
 
           const importedTeam = parsed.team.slice(0, 6);
+          const importedBox = Array.isArray(parsed.box) ? parsed.box : [];
           const importedWild = Array.isArray(parsed.wildRoster)
             ? parsed.wildRoster
             : get().wildRoster;
@@ -687,8 +816,9 @@ export const useGameStore = create<GameStoreState>()(
           set((state) => ({
             defenseMode:
               parsed.defenseMode === 'tabletop' ? 'tabletop' : 'videogame',
-            trainer: { ...createInitialTrainer(), ...parsed.trainer },
+            trainer: normalizeTrainer({ ...createInitialTrainer(), ...parsed.trainer }),
             team: importedTeam,
+            box: importedBox,
             selectedTeamId: importedTeam[0]?.instanceId ?? null,
             wildRoster: importedWild,
             arena: {
@@ -724,6 +854,7 @@ export const useGameStore = create<GameStoreState>()(
           weather: 'none',
           trainer: createInitialTrainer(),
           team: createInitialTeam(),
+          box: [],
           selectedTeamId: 'starter-bulbasaur',
           wildRoster: createInitialWildRoster(),
           arena: createInitialArena(),

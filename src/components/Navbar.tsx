@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import {
   AlertCircle,
+  Backpack,
   Check,
   CheckCircle2,
   Copy,
   Crown,
+  Dices,
   Download,
   Radio,
   RotateCcw,
@@ -14,9 +16,12 @@ import {
   User,
   Users,
 } from 'lucide-react';
+import type { GameData } from '../hooks/useGameData';
 import { useGameStore, type AppTab } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
 import { LiveRoomDialog } from './LiveRoomDialog';
+import { ShopBagDialog } from './ShopBagDialog';
+import { SkillCheckDialog } from './SkillCheckDialog';
 import { TrainerDialog } from './TrainerDialog';
 
 const TABS: Array<{ id: AppTab; label: string; icon: typeof Users }> = [
@@ -25,7 +30,7 @@ const TABS: Array<{ id: AppTab; label: string; icon: typeof Users }> = [
   { id: 'master', label: 'Pannello Master', icon: Crown },
 ];
 
-export function Navbar() {
+export function Navbar({ data }: { data: GameData | null }) {
   const activeTab = useGameStore((s) => s.activeTab);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
   const uiRole = useGameStore((s) => s.uiRole);
@@ -57,6 +62,8 @@ export function Navbar() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const [trainerOpen, setTrainerOpen] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
   const [navCopied, setNavCopied] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
   const [toast, setToast] = useState<{
@@ -187,7 +194,7 @@ export function Navbar() {
               Pokérole 3.0
             </span>
             <span className="block text-[11px] text-slate-400">
-              Companion GdR • alpha-4.S
+              Companion GdR • alpha-5.S
             </span>
           </div>
         </div>
@@ -328,6 +335,24 @@ export function Navbar() {
 
           <button
             type="button"
+            onClick={() => setShopOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+          >
+            <Backpack className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Zaino &amp; Shop</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setChecksOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+          >
+            <Dices className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            <span>Prove</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTrainerOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
           >
@@ -400,6 +425,16 @@ export function Navbar() {
       </div>
 
       <TrainerDialog open={trainerOpen} onClose={() => setTrainerOpen(false)} />
+      <ShopBagDialog
+        open={shopOpen}
+        onClose={() => setShopOpen(false)}
+        data={data}
+      />
+      <SkillCheckDialog
+        open={checksOpen}
+        onClose={() => setChecksOpen(false)}
+        data={data}
+      />
       <LiveRoomDialog open={roomOpen} onClose={() => setRoomOpen(false)} />
     </header>
   );

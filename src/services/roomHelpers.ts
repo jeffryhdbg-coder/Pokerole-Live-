@@ -29,9 +29,19 @@ export interface RoomPlayerEntry {
   trainerRank: RankId;
   role: RoomRole;
   team: PokemonInstance[];
+  money?: number;
+  inventory?: Record<string, number>;
   joinedAt: number;
   updatedAt: number;
   lastPatchId: string;
+}
+
+export interface InitiativeEntry {
+  refId: string;
+  name: string;
+  ownerName: string;
+  initiative: number;
+  isWild: boolean;
 }
 
 export interface RoomThrowRollResult {
@@ -72,6 +82,9 @@ export interface RoomDocument {
   wildRoster: PokemonInstance[];
   players: Record<string, RoomPlayerEntry>;
   liveBattle: RoomLiveBattleState;
+  initiativeOrder?: InitiativeEntry[];
+  activeTurnIndex?: number;
+  hideEnemyDetails?: boolean;
 }
 
 export interface RoomCombatant {

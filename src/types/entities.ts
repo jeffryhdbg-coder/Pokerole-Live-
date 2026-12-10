@@ -1,5 +1,6 @@
 import type {
   ActiveStatus,
+  BattlefieldState,
   DefenseRuleMode,
   DetailedStatModifiers,
   PhysicalAttributeKey,
@@ -7,6 +8,7 @@ import type {
   RankId,
   SocialAttributeKey,
   StatModifiers,
+  TrainerSkillKey,
 } from './rules';
 
 export interface PokemonInstance {
@@ -23,16 +25,36 @@ export interface PokemonInstance {
   skills: Partial<Record<PokemonSkillKey, number>>;
   currentHp: number;
   currentWill: number;
+  lethalDamage?: number;
   trainingPoints: number;
   happiness: number;
   loyalty: number;
   knownMoveIds: string[];
   statuses: ActiveStatus[];
   heldItem?: string;
+  overcomeLimitMoveId?: string;
   notes?: string;
 }
 
 export type TrainerAgeGroup = 'child' | 'teen' | 'adult' | 'senior';
+
+export interface TrainerExtraSkill {
+  id: string;
+  name: string;
+  value: number;
+}
+
+export interface TrainerMilestone {
+  id: string;
+  label: string;
+  completed: boolean;
+}
+
+export interface TrainerBadge {
+  id: string;
+  name: string;
+  gym?: string;
+}
 
 export interface Trainer {
   name: string;
@@ -47,13 +69,22 @@ export interface Trainer {
   throwSkill: number;
   money: number;
   badges: number;
+  socialAttributes?: Record<SocialAttributeKey, number>;
+  skills?: Partial<Record<TrainerSkillKey, number>>;
+  extraSkills?: TrainerExtraSkill[];
+  currentHp?: number;
+  currentWill?: number;
+  statuses?: ActiveStatus[];
+  milestones?: TrainerMilestone[];
+  badgeList?: TrainerBadge[];
+  inventory?: Record<string, number>;
 }
 
 export interface CombatLogEntry {
   id: string;
   timestamp: string;
   round: number;
-  kind: 'attack' | 'damage' | 'reaction' | 'status' | 'capture' | 'round' | 'info';
+  kind: 'attack' | 'damage' | 'reaction' | 'status' | 'capture' | 'round' | 'check' | 'info';
   text: string;
 }
 
@@ -67,6 +98,7 @@ export interface ArenaState {
   defenderModifiers: StatModifiers;
   attackerModifierChannels?: DetailedStatModifiers;
   defenderModifierChannels?: DetailedStatModifiers;
+  battlefield?: BattlefieldState;
   combatLog: CombatLogEntry[];
 }
 
@@ -76,5 +108,6 @@ export interface AppSavePayload {
   defenseMode: DefenseRuleMode;
   trainer: Trainer;
   team: PokemonInstance[];
+  box?: PokemonInstance[];
   wildRoster: PokemonInstance[];
 }

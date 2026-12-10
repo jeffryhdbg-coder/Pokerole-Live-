@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   AbilityData,
+  ItemData,
   MoveData,
   PokemonSpecies,
   TypeChart,
@@ -14,6 +15,8 @@ export interface GameData {
   typeChart: TypeChart;
   abilities: AbilityData[];
   abilitiesMap: Record<string, AbilityData>;
+  items: ItemData[];
+  itemsMap: Record<string, ItemData>;
 }
 
 let cachedData: GameData | null = null;
@@ -38,8 +41,9 @@ export async function loadGameData(): Promise<GameData> {
     fetchJson<MoveData[]>('data/moves.json'),
     fetchJson<TypeChart>('data/typeChart.json'),
     fetchJson<AbilityData[]>('data/abilities.json'),
+    fetchJson<ItemData[]>('data/items.json'),
   ])
-    .then(([pokedex, moves, typeChart, abilities]) => {
+    .then(([pokedex, moves, typeChart, abilities, items]) => {
       const speciesMap = Object.fromEntries(
         pokedex.map((s) => [s.id, s]),
       ) as Record<string, PokemonSpecies>;
@@ -49,6 +53,9 @@ export async function loadGameData(): Promise<GameData> {
       const abilitiesMap = Object.fromEntries(
         abilities.map((a) => [a.id, a]),
       ) as Record<string, AbilityData>;
+      const itemsMap = Object.fromEntries(
+        items.map((it) => [it.id, it]),
+      ) as Record<string, ItemData>;
 
       cachedData = {
         pokedex,
@@ -58,6 +65,8 @@ export async function loadGameData(): Promise<GameData> {
         typeChart,
         abilities,
         abilitiesMap,
+        items,
+        itemsMap,
       };
       return cachedData;
     })

@@ -332,4 +332,45 @@ describe('Live Room Helpers & Conflict-Free Sync', () => {
     expect(s.uiRole).toBeNull();
     s.resetToDefaults();
   });
+
+  it('automatically transfers 7th captured Pokémon to Box / PC and supports deposit/withdraw', () => {
+    const store = useGameStore.getState();
+    store.resetToDefaults();
+    // Fill team to 6
+    for (let i = store.team.length; i < 6; i++) {
+      store.addPokemonToTeam(makeDummyPokemon(`team-fill-${i}`, `Mon ${i}`));
+    }
+    expect(useGameStore.getState().team.length).toBe(6);
+
+    // 7th captured Pokémon goes to Box automatically
+    const seventh = makeDummyPokemon('caught-7', 'Eevee');
+    const res = useGameStore.getState().addCapturedPokemon(seventh);
+    expect(res.destination).toBe('box');
+    expect(useGameStore.getState().box.some((p) => p.instanceId === 'caught-7')).toBe(true);
+
+    // Deposit one from team, withdraw 7th from Box
+    const firstId = useGameStore.getState().team[0].instanceId;
+    useGameStore.getState().movePokemonToBox(firstId);
+    expect(useGameStore.getState().team.length).toBe(5);
+    const withdrawn = useGameStore.getState().movePokemonToTeam('caught-7');
+    expect(withdrawn.ok).toBe(true);
+    expect(useGameStore.getState().team.some((p) => p.instanceId === 'caught-7')).toBe(true);
+
+    useGameStore.getState().resetToDefaults();
+  });
+
+  it('persists Arena battlefield terrain/screens/hazards updates cleanly', () => {
+    useGameStore.getState().resetToDefaults();
+    useGameStore.getState().updateArenaBattlefield({
+      terrain: 'grassy',
+      defenderScreens: ['reflect'],
+      defenderHazards: ['stealth-rock'],
+    });
+    const bf = useGameStore.getState().arena.battlefield;
+    expect(bf?.terrain).toBe('grassy');
+    expect(bf?.defenderScreens).toEqual(['reflect']);
+    expect(bf?.defenderHazards).toEqual(['stealth-rock']);
+    useGameStore.getState().resetToDefaults();
+  });
 });
+

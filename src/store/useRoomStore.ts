@@ -14,6 +14,7 @@ import {
   generatePlayerId,
   makeCombatantRef,
   normalizeRoomCode,
+  type InitiativeEntry,
   type RoomConnectionStatus,
   type RoomDocument,
   type RoomLiveBattleState,
@@ -112,6 +113,9 @@ interface RoomStoreState {
   advanceRoomRound: () => Promise<void>;
   resetRoomEncounter: () => Promise<void>;
   setRoomWeather: (weather: WeatherId) => Promise<void>;
+  updateRoomBattlefield: (
+    patch: Partial<import('../types').BattlefieldState>,
+  ) => Promise<void>;
   setRoomDefenseMode: (mode: DefenseRuleMode) => Promise<void>;
   updateRoomLiveBattle: (patch: Partial<RoomLiveBattleState>) => Promise<void>;
   appendRoomLog: (kind: CombatLogEntry['kind'], text: string) => Promise<void>;
@@ -120,6 +124,16 @@ interface RoomStoreState {
   addRoomWild: (pokemon: PokemonInstance) => Promise<void>;
   removeRoomWild: (instanceId: string) => Promise<void>;
   sendRoomWildToArena: (pokemon: PokemonInstance) => Promise<void>;
+
+  setRoomInitiativeOrder: (
+    order: InitiativeEntry[],
+    activeTurnIndex?: number,
+  ) => Promise<void>;
+  setRoomHideEnemyDetails: (hidden: boolean) => Promise<void>;
+  grantRoomPlayerReward: (
+    targetPlayerId: string,
+    reward: { moneyDelta?: number; itemId?: string; itemQty?: number },
+  ) => Promise<void>;
 }
 
 function attachRoomListeners(
@@ -183,6 +197,19 @@ function attachRoomListeners(
               selectedTeamId: hasSelected
                 ? localState.selectedTeamId
                 : (remoteSelf.team[0]?.instanceId ?? null),
+              ...(remoteSelf.money !== undefined || remoteSelf.inventory !== undefined
+                ? {
+                    trainer: {
+                      ...localState.trainer,
+                      ...(remoteSelf.money !== undefined
+                        ? { money: remoteSelf.money }
+                        : {}),
+                      ...(remoteSelf.inventory !== undefined
+                        ? { inventory: remoteSelf.inventory }
+                        : {}),
+                    },
+                  }
+                : {}),
             });
           } finally {
             suppressLocalSync = false;
@@ -704,6 +731,21 @@ export const useRoomStore = create<RoomStoreState>()(
         });
       },
 
+      updateRoomBattlefield: async (patch) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const prev = get().roomDoc?.arena.battlefield ?? {
+            terrain: 'none',
+            attackerHazards: [],
+            defenderHazards: [],
+            attackerScreens: [],
+            defenderScreens: [],
+          };
+          await updateRoomFields(roomCode, {
+            'arena.battlefield': { ...prev, ...patch },
+          });
+        });
+      },
+
       setRoomDefenseMode: async (defenseMode) => {
         await runRoomMutation(get, set, async (roomCode) => {
           await updateRoomFields(roomCode, { defenseMode });
@@ -779,6 +821,47 @@ export const useRoomStore = create<RoomStoreState>()(
           const actorName =
             useGameStore.getState().trainer.name.trim() || 'Master';
           await sendWildToRoomArenaTransaction(roomCode, pokemon, actorName);
+        });
+      },
+
+      setRoomInitiativeOrder: async (order, activeTurnIndex = 0) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            initiativeOrder: order,
+            activeTurnIndex,
+          });
+        });
+      },
+
+      setRoomHideEnemyDetails: async (hidden) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, { hideEnemyDetails: hidden });
+        });
+      },
+
+      grantRoomPlayerReward: async (targetPlayerId, reward) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const doc = get().roomDoc;
+          const target = doc?.players?.[targetPlayerId];
+          if (!target) return;
+          const nextMoney = Math.max(
+            0,
+            (target.money ?? 2000) + (reward.moneyDelta ?? 0),
+          );
+          const nextInv: Record<string, number> = {
+            ...(target.inventory ?? {}),
+          };
+          if (reward.itemId) {
+            const qty = Math.max(1, reward.itemQty ?? 1);
+            nextInv[reward.itemId] = (nextInv[reward.itemId] ?? 0) + qty;
+          }
+          const nextPatchId = generatePatchId();
+          await updateRoomFields(roomCode, {
+            [`players.${targetPlayerId}.money`]: nextMoney,
+            [`players.${targetPlayerId}.inventory`]: nextInv,
+            [`players.${targetPlayerId}.updatedAt`]: Date.now(),
+            [`players.${targetPlayerId}.lastPatchId`]: nextPatchId,
+          });
         });
       },
     }),

@@ -105,3 +105,55 @@ export interface PokemonSpecies {
   descriptionIt: string;
   learnset: LearnsetEntry[];
 }
+
+export type ItemCategory =
+  | 'pokeball'
+  | 'healing'
+  | 'status'
+  | 'berry'
+  | 'drink'
+  | 'care'
+  | 'evolution'
+  | 'held'
+  | 'vitamin';
+
+export interface HeldItemEffect {
+  boostType?: PokemonType;
+  bonusDamageDice?: number;
+  bonusStrength?: number;
+  bonusSpecial?: number;
+  bonusDefense?: number;
+  bonusSpDefense?: number;
+  bonusDexterity?: number;
+  bonusInitiative?: number;
+  eviolite?: boolean;
+  focusSash?: boolean;
+  leftovers?: boolean;
+  lifeOrb?: boolean;
+  flameOrb?: boolean;
+  toxicOrb?: boolean;
+  rockyHelmet?: boolean;
+  heavyDutyBoots?: boolean;
+  removeImmunities?: boolean;
+  removeGroundImmunity?: boolean;
+}
+
+export interface ItemData {
+  id: string;
+  nameIt: string;
+  category: ItemCategory;
+  price: number | null;
+  rarity?: string;
+  descriptionIt: string;
+  effectIt: string;
+  healHp?: number;
+  healFull?: boolean;
+  revive?: boolean;
+  curesStatuses?: StatusAilmentId[] | 'all';
+  curesLethal?: number;
+  happinessDelta?: number;
+  inBattleUsable?: boolean;
+  ballId?: string;
+  heldEffect?: HeldItemEffect;
+}
+
