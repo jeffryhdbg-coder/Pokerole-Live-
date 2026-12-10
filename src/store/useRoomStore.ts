@@ -1,0 +1,758 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type {
+  CombatLogEntry,
+  DefenseRuleMode,
+  DetailedStatModifiers,
+  PokemonInstance,
+  StatModifiers,
+  WeatherId,
+} from '../types';
+import { useGameStore } from './useGameStore';
+import {
+  generatePatchId,
+  generatePlayerId,
+  makeCombatantRef,
+  normalizeRoomCode,
+  type RoomConnectionStatus,
+  type RoomDocument,
+  type RoomLiveBattleState,
+  type RoomRole,
+} from '../services/roomHelpers';
+import {
+  appendRoomCombatLogTransaction,
+  applyRoomMoveStatChangeTransaction,
+  createLiveRoom,
+  formatFirestoreError,
+  joinLiveRoom,
+  leaveLiveRoom,
+  mutateRoomWildRosterTransaction,
+  patchRoomPokemonTransaction,
+  sendWildToRoomArenaTransaction,
+  subscribeToRoom,
+  syncPlayerEntry,
+  updateRoomFields,
+} from '../services/roomService';
+
+let unsubscribeRoom: (() => void) | null = null;
+let unsubscribeLocalStore: (() => void) | null = null;
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingPatchIds = new Set<string>();
+let lastAppliedRemotePatchId: string | null = null;
+let suppressLocalSync = false;
+
+function teardownSubscriptions() {
+  if (syncDebounceTimer !== null) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+  if (unsubscribeRoom) {
+    unsubscribeRoom();
+    unsubscribeRoom = null;
+  }
+  if (unsubscribeLocalStore) {
+    unsubscribeLocalStore();
+    unsubscribeLocalStore = null;
+  }
+  pendingPatchIds.clear();
+  lastAppliedRemotePatchId = null;
+}
+
+interface RoomStoreState {
+  playerId: string;
+  savedRoomCode: string | null;
+  savedRole: RoomRole | null;
+
+  status: RoomConnectionStatus;
+  roomCode: string | null;
+  role: RoomRole | null;
+  roomDoc: RoomDocument | null;
+  isFromCache: boolean;
+  isOnline: boolean;
+  errorMessage: string | null;
+
+  clearError: () => void;
+  setOnlineStatus: (online: boolean) => void;
+
+  createRoom: (trainerNameOverride?: string) => Promise<boolean>;
+  joinRoom: (rawCode: string, trainerNameOverride?: string) => Promise<boolean>;
+  leaveRoom: () => Promise<void>;
+  reconnectSavedRoom: () => Promise<void>;
+
+  updateRoomPokemon: (
+    refId: string,
+    updater:
+      | Partial<PokemonInstance>
+      | ((prev: PokemonInstance) => PokemonInstance),
+  ) => Promise<void>;
+
+  setRoomAttacker: (refId: string | null) => Promise<void>;
+  setRoomDefender: (refId: string | null) => Promise<void>;
+  swapRoomCombatants: () => Promise<void>;
+  setRoomActionNumber: (
+    side: 'attacker' | 'defender',
+    actionNum: number,
+  ) => Promise<void>;
+  setRoomModifier: (
+    side: 'attacker' | 'defender',
+    key: keyof StatModifiers,
+    value: number,
+  ) => Promise<void>;
+  applyRoomMoveStatChange: (
+    side: 'attacker' | 'defender',
+    key: keyof StatModifiers,
+    delta: number,
+  ) => Promise<{
+    changed: boolean;
+    netValue: number;
+    buff: number;
+    debuff: number;
+  }>;
+  resetRoomModifiers: (side: 'attacker' | 'defender') => Promise<void>;
+  advanceRoomRound: () => Promise<void>;
+  resetRoomEncounter: () => Promise<void>;
+  setRoomWeather: (weather: WeatherId) => Promise<void>;
+  setRoomDefenseMode: (mode: DefenseRuleMode) => Promise<void>;
+  updateRoomLiveBattle: (patch: Partial<RoomLiveBattleState>) => Promise<void>;
+  appendRoomLog: (kind: CombatLogEntry['kind'], text: string) => Promise<void>;
+  clearRoomLog: () => Promise<void>;
+
+  addRoomWild: (pokemon: PokemonInstance) => Promise<void>;
+  removeRoomWild: (instanceId: string) => Promise<void>;
+  sendRoomWildToArena: (pokemon: PokemonInstance) => Promise<void>;
+}
+
+function attachRoomListeners(
+  roomCode: string,
+  set: (partial: Partial<RoomStoreState>) => void,
+  get: () => RoomStoreState,
+) {
+  if (unsubscribeRoom) {
+    unsubscribeRoom();
+    unsubscribeRoom = null;
+  }
+  if (unsubscribeLocalStore) {
+    unsubscribeLocalStore();
+    unsubscribeLocalStore = null;
+  }
+
+  unsubscribeRoom = subscribeToRoom(
+    roomCode,
+    (event) => {
+      if (!event.exists || !event.data) {
+        teardownSubscriptions();
+        set({
+          status: 'error',
+          roomCode: null,
+          role: null,
+          savedRoomCode: null,
+          savedRole: null,
+          roomDoc: null,
+          isFromCache: false,
+          errorMessage:
+            'La stanza non esiste più o è stata chiusa. La tua squadra locale è al sicuro.',
+        });
+        return;
+      }
+
+      const remoteDoc = event.data;
+      const currentState = get();
+      const playerId = currentState.playerId;
+      const remoteSelf = remoteDoc.players?.[playerId];
+
+      // Anti-echo: sync remote changes targeting our own team only if they didn't originate here
+      if (remoteSelf?.lastPatchId) {
+        if (pendingPatchIds.has(remoteSelf.lastPatchId)) {
+          lastAppliedRemotePatchId = remoteSelf.lastPatchId;
+          if (!event.hasPendingWrites) {
+            pendingPatchIds.delete(remoteSelf.lastPatchId);
+          }
+        } else if (remoteSelf.lastPatchId !== lastAppliedRemotePatchId) {
+          lastAppliedRemotePatchId = remoteSelf.lastPatchId;
+          suppressLocalSync = true;
+          try {
+            const localState = useGameStore.getState();
+            const hasSelected =
+              localState.selectedTeamId &&
+              remoteSelf.team.some(
+                (p) => p.instanceId === localState.selectedTeamId,
+              );
+            useGameStore.setState({
+              team: remoteSelf.team,
+              selectedTeamId: hasSelected
+                ? localState.selectedTeamId
+                : (remoteSelf.team[0]?.instanceId ?? null),
+            });
+          } finally {
+            suppressLocalSync = false;
+          }
+        }
+      }
+
+      const nextStatus: RoomConnectionStatus = !currentState.isOnline
+        ? 'reconnecting'
+        : event.fromCache && !currentState.roomDoc
+          ? 'reconnecting'
+          : 'connected';
+
+      set({
+        roomDoc: remoteDoc,
+        isFromCache: event.fromCache,
+        status: nextStatus,
+        errorMessage: null,
+      });
+    },
+    (err) => {
+      set({
+        status: get().isOnline ? 'error' : 'reconnecting',
+        errorMessage: formatFirestoreError(err),
+      });
+    },
+  );
+
+  // Local -> Remote auto-sync (debounced partial update of players.{playerId})
+  unsubscribeLocalStore = useGameStore.subscribe((state, prevState) => {
+    if (suppressLocalSync) return;
+    const teamChanged = state.team !== prevState.team;
+    const trainerChanged =
+      state.trainer.name !== prevState.trainer.name ||
+      state.trainer.rank !== prevState.trainer.rank;
+    if (!teamChanged && !trainerChanged) return;
+
+    if (syncDebounceTimer !== null) {
+      clearTimeout(syncDebounceTimer);
+    }
+
+    syncDebounceTimer = setTimeout(() => {
+      syncDebounceTimer = null;
+      const roomState = get();
+      if (
+        !roomState.roomCode ||
+        (roomState.status !== 'connected' && roomState.status !== 'reconnecting')
+      ) {
+        return;
+      }
+
+      const freshGame = useGameStore.getState();
+      const patchId = generatePatchId();
+      pendingPatchIds.add(patchId);
+      const existingJoinedAt =
+        roomState.roomDoc?.players?.[roomState.playerId]?.joinedAt ?? Date.now();
+      const now = Date.now();
+
+      void syncPlayerEntry(roomState.roomCode, {
+        playerId: roomState.playerId,
+        trainerName:
+          freshGame.trainer.name.trim() ||
+          (roomState.role === 'master' ? 'Master' : 'Allenatore'),
+        trainerRank: freshGame.trainer.rank,
+        role: roomState.role ?? 'player',
+        team: freshGame.team,
+        joinedAt: existingJoinedAt,
+        updatedAt: now,
+        lastPatchId: patchId,
+      }).catch((err) => {
+        pendingPatchIds.delete(patchId);
+        set({
+          status: get().isOnline ? 'reconnecting' : 'reconnecting',
+          errorMessage: formatFirestoreError(err),
+        });
+      });
+    }, 250);
+  });
+}
+
+async function runRoomMutation(
+  get: () => RoomStoreState,
+  set: (partial: Partial<RoomStoreState>) => void,
+  fn: (roomCode: string, state: RoomStoreState) => Promise<void>,
+) {
+  const state = get();
+  if (!state.roomCode) return;
+  try {
+    await fn(state.roomCode, state);
+    if (get().errorMessage) {
+      set({ errorMessage: null });
+    }
+  } catch (err) {
+    set({
+      errorMessage: formatFirestoreError(err),
+    });
+  }
+}
+
+export const useRoomStore = create<RoomStoreState>()(
+  persist(
+    (set, get) => ({
+      playerId: generatePlayerId(),
+      savedRoomCode: null,
+      savedRole: null,
+
+      status: 'disconnected',
+      roomCode: null,
+      role: null,
+      roomDoc: null,
+      isFromCache: false,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      errorMessage: null,
+
+      clearError: () => set({ errorMessage: null }),
+
+      setOnlineStatus: (online) => {
+        const cur = get();
+        const nextStatus: RoomConnectionStatus =
+          cur.roomCode && (cur.status === 'connected' || cur.status === 'reconnecting')
+            ? online
+              ? 'connected'
+              : 'reconnecting'
+            : cur.status;
+        set({ isOnline: online, status: nextStatus });
+      },
+
+      createRoom: async (trainerNameOverride) => {
+        teardownSubscriptions();
+        set({ status: 'connecting', errorMessage: null });
+
+        if (trainerNameOverride && trainerNameOverride.trim()) {
+          useGameStore
+            .getState()
+            .updateTrainer({ name: trainerNameOverride.trim() });
+        }
+
+        const game = useGameStore.getState();
+        const playerId = get().playerId;
+
+        try {
+          const { roomCode, roomDoc } = await createLiveRoom({
+            hostId: playerId,
+            trainerName: game.trainer.name,
+            trainerRank: game.trainer.rank,
+            team: game.team,
+            wildRoster: game.wildRoster,
+            defenseMode: game.defenseMode,
+            weather: game.weather,
+            arena: game.arena,
+          });
+
+          const selfPatch = roomDoc.players[playerId]?.lastPatchId;
+          if (selfPatch) {
+            pendingPatchIds.add(selfPatch);
+            lastAppliedRemotePatchId = selfPatch;
+          }
+
+          set({
+            status: 'connected',
+            roomCode,
+            role: 'master',
+            savedRoomCode: roomCode,
+            savedRole: 'master',
+            roomDoc,
+            isFromCache: false,
+            errorMessage: null,
+          });
+
+          attachRoomListeners(roomCode, set, get);
+          return true;
+        } catch (err) {
+          set({
+            status: 'error',
+            errorMessage: formatFirestoreError(err),
+          });
+          return false;
+        }
+      },
+
+      joinRoom: async (rawCode, trainerNameOverride) => {
+        teardownSubscriptions();
+        set({ status: 'connecting', errorMessage: null });
+
+        if (trainerNameOverride && trainerNameOverride.trim()) {
+          useGameStore
+            .getState()
+            .updateTrainer({ name: trainerNameOverride.trim() });
+        }
+
+        const game = useGameStore.getState();
+        const playerId = get().playerId;
+
+        try {
+          const { roomCode, role, roomDoc } = await joinLiveRoom({
+            roomCode: rawCode,
+            playerId,
+            trainerName: game.trainer.name,
+            trainerRank: game.trainer.rank,
+            team: game.team,
+          });
+
+          const selfPatch = roomDoc.players[playerId]?.lastPatchId;
+          if (selfPatch) {
+            pendingPatchIds.add(selfPatch);
+            lastAppliedRemotePatchId = selfPatch;
+          }
+
+          set({
+            status: 'connected',
+            roomCode,
+            role,
+            savedRoomCode: roomCode,
+            savedRole: role,
+            roomDoc,
+            isFromCache: false,
+            errorMessage: null,
+          });
+
+          attachRoomListeners(roomCode, set, get);
+          return true;
+        } catch (err) {
+          set({
+            status: 'error',
+            errorMessage: formatFirestoreError(err),
+          });
+          return false;
+        }
+      },
+
+      leaveRoom: async () => {
+        const { roomCode, playerId } = get();
+        teardownSubscriptions();
+
+        set({
+          status: 'disconnected',
+          roomCode: null,
+          role: null,
+          savedRoomCode: null,
+          savedRole: null,
+          roomDoc: null,
+          isFromCache: false,
+          errorMessage: null,
+        });
+
+        // Ensure local Arena fallback IDs remain valid offline
+        const local = useGameStore.getState();
+        const localTeamIds = new Set(local.team.map((p) => p.instanceId));
+        const localWildIds = new Set(local.wildRoster.map((w) => w.instanceId));
+        const allLocalIds = new Set([...localTeamIds, ...localWildIds]);
+
+        if (
+          (local.arena.attackerId && !allLocalIds.has(local.arena.attackerId)) ||
+          (local.arena.defenderId && !allLocalIds.has(local.arena.defenderId))
+        ) {
+          useGameStore.setState({
+            arena: {
+              ...local.arena,
+              attackerId: local.team[0]?.instanceId ?? null,
+              defenderId:
+                local.wildRoster[0]?.instanceId ??
+                local.team[1]?.instanceId ??
+                null,
+            },
+          });
+        }
+
+        if (roomCode) {
+          await leaveLiveRoom(roomCode, playerId).catch(() => {});
+        }
+      },
+
+      reconnectSavedRoom: async () => {
+        const { savedRoomCode, savedRole, status, isOnline } = get();
+        if (!savedRoomCode || status === 'connected' || status === 'connecting') {
+          return;
+        }
+        const normalized = normalizeRoomCode(savedRoomCode);
+        if (!isOnline) {
+          set({
+            status: 'reconnecting',
+            roomCode: normalized,
+            role: savedRole ?? 'player',
+          });
+          attachRoomListeners(normalized, set, get);
+          return;
+        }
+
+        const ok = await get().joinRoom(normalized);
+        if (!ok && get().status === 'error') {
+          // If the saved room was deleted cleanly, return quietly to offline mode
+          const msg = get().errorMessage ?? '';
+          if (msg.includes('Stanza non trovata')) {
+            set({
+              status: 'disconnected',
+              roomCode: null,
+              role: null,
+              savedRoomCode: null,
+              savedRole: null,
+              roomDoc: null,
+              errorMessage: null,
+            });
+          }
+        }
+      },
+
+      updateRoomPokemon: async (refId, updater) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const patchId = generatePatchId();
+          const fn =
+            typeof updater === 'function'
+              ? updater
+              : (p: PokemonInstance) => ({ ...p, ...updater });
+          await patchRoomPokemonTransaction(roomCode, refId, fn, patchId);
+        });
+      },
+
+      setRoomAttacker: async (refId) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            'arena.attackerId': refId,
+            'arena.attackerModifiers': {},
+            'arena.attackerModifierChannels': {},
+            'arena.attackerActionNumber': 1,
+            'liveBattle.selectedMoveId': '',
+            'liveBattle.accuracyResult': null,
+            'liveBattle.reactionResult': null,
+            'liveBattle.damageResult': null,
+            'liveBattle.damageApplied': false,
+            'liveBattle.effectsApplied': false,
+          });
+        });
+      },
+
+      setRoomDefender: async (refId) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            'arena.defenderId': refId,
+            'arena.defenderModifiers': {},
+            'arena.defenderModifierChannels': {},
+            'arena.defenderActionNumber': 1,
+            'liveBattle.accuracyResult': null,
+            'liveBattle.reactionResult': null,
+            'liveBattle.damageResult': null,
+            'liveBattle.damageApplied': false,
+            'liveBattle.effectsApplied': false,
+            'liveBattle.captureResult': null,
+          });
+        });
+      },
+
+      swapRoomCombatants: async () => {
+        await runRoomMutation(get, set, async (roomCode, state) => {
+          const arena = state.roomDoc?.arena;
+          if (!arena) return;
+          await updateRoomFields(roomCode, {
+            'arena.attackerId': arena.defenderId,
+            'arena.defenderId': arena.attackerId,
+            'arena.attackerModifiers': arena.defenderModifiers ?? {},
+            'arena.defenderModifiers': arena.attackerModifiers ?? {},
+            'arena.attackerModifierChannels':
+              arena.defenderModifierChannels ?? {},
+            'arena.defenderModifierChannels':
+              arena.attackerModifierChannels ?? {},
+            'arena.attackerActionNumber': arena.defenderActionNumber ?? 1,
+            'arena.defenderActionNumber': arena.attackerActionNumber ?? 1,
+            'liveBattle.selectedMoveId': '',
+            'liveBattle.accuracyResult': null,
+            'liveBattle.reactionResult': null,
+            'liveBattle.damageResult': null,
+            'liveBattle.damageApplied': false,
+            'liveBattle.effectsApplied': false,
+          });
+        });
+      },
+
+      setRoomActionNumber: async (side, actionNum) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const clamped = Math.min(5, Math.max(1, actionNum));
+          const key =
+            side === 'attacker'
+              ? 'arena.attackerActionNumber'
+              : 'arena.defenderActionNumber';
+          await updateRoomFields(roomCode, { [key]: clamped });
+        });
+      },
+
+      setRoomModifier: async (side, key, value) => {
+        await runRoomMutation(get, set, async (roomCode, state) => {
+          const modKey =
+            side === 'attacker' ? 'attackerModifiers' : 'defenderModifiers';
+          const chanKey =
+            side === 'attacker'
+              ? 'attackerModifierChannels'
+              : 'defenderModifierChannels';
+          const clamped = Math.min(3, Math.max(-3, value));
+          const existingChannels: DetailedStatModifiers =
+            state.roomDoc?.arena?.[chanKey] ?? {};
+          await updateRoomFields(roomCode, {
+            [`arena.${modKey}.${key}`]: clamped,
+            [`arena.${chanKey}.${key}`]: {
+              buff: Math.max(0, clamped),
+              debuff: Math.max(0, -clamped),
+            },
+            ...(Object.keys(existingChannels).length === 0
+              ? {}
+              : {}),
+          });
+        });
+      },
+
+      applyRoomMoveStatChange: async (side, key, delta) => {
+        const state = get();
+        if (!state.roomCode) {
+          return { changed: false, netValue: 0, buff: 0, debuff: 0 };
+        }
+        try {
+          return await applyRoomMoveStatChangeTransaction(
+            state.roomCode,
+            side,
+            key,
+            delta,
+          );
+        } catch (err) {
+          set({ errorMessage: formatFirestoreError(err) });
+          return { changed: false, netValue: 0, buff: 0, debuff: 0 };
+        }
+      },
+
+      resetRoomModifiers: async (side) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          if (side === 'attacker') {
+            await updateRoomFields(roomCode, {
+              'arena.attackerModifiers': {},
+              'arena.attackerModifierChannels': {},
+            });
+          } else {
+            await updateRoomFields(roomCode, {
+              'arena.defenderModifiers': {},
+              'arena.defenderModifierChannels': {},
+            });
+          }
+        });
+      },
+
+      advanceRoomRound: async () => {
+        await runRoomMutation(get, set, async (roomCode, state) => {
+          const nextRound = (state.roomDoc?.arena?.round ?? 1) + 1;
+          await updateRoomFields(roomCode, {
+            'arena.round': nextRound,
+            'arena.attackerActionNumber': 1,
+            'arena.defenderActionNumber': 1,
+          });
+        });
+      },
+
+      resetRoomEncounter: async () => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            'arena.round': 1,
+            'arena.attackerActionNumber': 1,
+            'arena.defenderActionNumber': 1,
+            'arena.attackerModifiers': {},
+            'arena.defenderModifiers': {},
+            'arena.attackerModifierChannels': {},
+            'arena.defenderModifierChannels': {},
+            'liveBattle.sceneIgnoredPain': {},
+            'liveBattle.attackerInit': null,
+            'liveBattle.defenderInit': null,
+            'liveBattle.accuracyResult': null,
+            'liveBattle.reactionResult': null,
+            'liveBattle.damageResult': null,
+            'liveBattle.damageApplied': false,
+            'liveBattle.effectsApplied': false,
+            'liveBattle.captureResult': null,
+            'liveBattle.throwRollResult': null,
+          });
+        });
+      },
+
+      setRoomWeather: async (weather) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, { weather });
+        });
+      },
+
+      setRoomDefenseMode: async (defenseMode) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, { defenseMode });
+        });
+      },
+
+      updateRoomLiveBattle: async (patch) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const actorName =
+            useGameStore.getState().trainer.name.trim() || 'Allenatore';
+          const payload: Record<string, unknown> = {
+            'liveBattle.updatedAt': Date.now(),
+            'liveBattle.lastActorName':
+              patch.lastActorName !== undefined
+                ? patch.lastActorName
+                : actorName,
+          };
+          for (const [k, v] of Object.entries(patch)) {
+            if (k === 'updatedAt' || k === 'lastActorName') continue;
+            payload[`liveBattle.${k}`] = v;
+          }
+          await updateRoomFields(roomCode, payload);
+        });
+      },
+
+      appendRoomLog: async (kind, text) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await appendRoomCombatLogTransaction(roomCode, kind, text);
+        });
+      },
+
+      clearRoomLog: async () => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, { 'arena.combatLog': [] });
+        });
+      },
+
+      addRoomWild: async (pokemon) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          await mutateRoomWildRosterTransaction(roomCode, (prevWild) => ({
+            nextWild: [pokemon, ...prevWild.slice(0, 14)],
+          }));
+        });
+      },
+
+      removeRoomWild: async (instanceId) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const targetRef = makeCombatantRef('wild', instanceId);
+          await mutateRoomWildRosterTransaction(
+            roomCode,
+            (prevWild, prevArena) => {
+              const nextWild = prevWild.filter(
+                (w) => w.instanceId !== instanceId,
+              );
+              const arenaPatch: Record<string, unknown> = {};
+              const fallbackWildRef = nextWild[0]
+                ? makeCombatantRef('wild', nextWild[0].instanceId)
+                : null;
+              if (prevArena.defenderId === targetRef) {
+                arenaPatch['arena.defenderId'] = fallbackWildRef;
+              }
+              if (prevArena.attackerId === targetRef) {
+                arenaPatch['arena.attackerId'] = null;
+              }
+              return { nextWild, arenaPatch };
+            },
+          );
+        });
+      },
+
+      sendRoomWildToArena: async (pokemon) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const actorName =
+            useGameStore.getState().trainer.name.trim() || 'Master';
+          await sendWildToRoomArenaTransaction(roomCode, pokemon, actorName);
+        });
+      },
+    }),
+    {
+      name: 'pokerole-3-room-session-v1',
+      partialize: (state) => ({
+        playerId: state.playerId,
+        savedRoomCode: state.savedRoomCode,
+        savedRole: state.savedRole,
+      }),
+    },
+  ),
+);

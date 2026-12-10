@@ -1,0 +1,642 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { applyNonStackingStatChange } from '../engine';
+import type {
+  AppSavePayload,
+  ArenaState,
+  CombatLogEntry,
+  DefenseRuleMode,
+  DetailedStatModifiers,
+  PokemonInstance,
+  StatModifiers,
+  Trainer,
+  WeatherId,
+} from '../types';
+
+export type AppTab = 'team' | 'arena' | 'master';
+
+function createInitialTrainer(): Trainer {
+  return {
+    name: 'Alex',
+    ageGroup: 'teen',
+    rank: 'rookie',
+    nature: 'Audace',
+    concept: 'Allenatore Esploratore',
+    dexterity: 2,
+    strength: 2,
+    vitality: 2,
+    insight: 2,
+    throwSkill: 2,
+    money: 2000,
+    badges: 0,
+  };
+}
+
+function createInitialTeam(): PokemonInstance[] {
+  return [
+    {
+      instanceId: 'starter-bulbasaur',
+      speciesId: 'bulbasaur',
+      nickname: 'Bulbasaur',
+      rank: 'rookie',
+      abilityId: 'overgrow',
+      nature: 'Calma',
+      attributes: {
+        strength: 2,
+        dexterity: 2,
+        vitality: 3,
+        special: 3,
+        insight: 2,
+      },
+      socialAttributes: {
+        tough: 1,
+        cool: 2,
+        beauty: 1,
+        cute: 1,
+        clever: 2,
+      },
+      skills: {
+        brawl: 2,
+        channel: 2,
+        nature: 2,
+        athletic: 2,
+        evasion: 2,
+      },
+      currentHp: 6,
+      currentWill: 5,
+      trainingPoints: 5,
+      happiness: 2,
+      loyalty: 2,
+      knownMoveIds: ['tackle', 'growl', 'vine-whip', 'leech-seed'],
+      statuses: [],
+    },
+    {
+      instanceId: 'starter-pikachu',
+      speciesId: 'pikachu',
+      nickname: 'Sparky',
+      rank: 'rookie',
+      abilityId: 'static',
+      nature: 'Allegra',
+      attributes: {
+        strength: 2,
+        dexterity: 3,
+        vitality: 1,
+        special: 3,
+        insight: 2,
+      },
+      socialAttributes: {
+        tough: 1,
+        cool: 2,
+        beauty: 1,
+        cute: 2,
+        clever: 1,
+      },
+      skills: {
+        channel: 2,
+        brawl: 2,
+        evasion: 2,
+        alert: 2,
+        athletic: 2,
+      },
+      currentHp: 5,
+      currentWill: 5,
+      trainingPoints: 3,
+      happiness: 3,
+      loyalty: 3,
+      knownMoveIds: ['thunder-shock', 'quick-attack', 'thunder-wave', 'growl'],
+      statuses: [],
+    },
+  ];
+}
+
+function createInitialWildRoster(): PokemonInstance[] {
+  return [
+    {
+      instanceId: 'wild-pidgey-initial',
+      speciesId: 'pidgey',
+      nickname: 'Pidgey Selvatico',
+      rank: 'starter',
+      abilityId: 'keen-eye',
+      nature: 'Vivace',
+      isWild: true,
+      attributes: {
+        strength: 2,
+        dexterity: 2,
+        vitality: 1,
+        special: 1,
+        insight: 1,
+      },
+      socialAttributes: {
+        tough: 1,
+        cool: 1,
+        beauty: 1,
+        cute: 1,
+        clever: 1,
+      },
+      skills: {
+        athletic: 1,
+        evasion: 1,
+        stealth: 1,
+        alert: 1,
+        brawl: 1,
+      },
+      currentHp: 4,
+      currentWill: 4,
+      trainingPoints: 0,
+      happiness: 2,
+      loyalty: 2,
+      knownMoveIds: ['tackle', 'sand-attack'],
+      statuses: [],
+    },
+  ];
+}
+
+function createInitialArena(): ArenaState {
+  return {
+    attackerId: 'starter-bulbasaur',
+    defenderId: 'wild-pidgey-initial',
+    round: 1,
+    attackerActionNumber: 1,
+    defenderActionNumber: 1,
+    attackerModifiers: {},
+    defenderModifiers: {},
+    attackerModifierChannels: {},
+    defenderModifierChannels: {},
+    combatLog: [],
+  };
+}
+
+interface GameStoreState {
+  activeTab: AppTab;
+  defenseMode: DefenseRuleMode;
+  weather: WeatherId;
+  trainer: Trainer;
+  team: PokemonInstance[];
+  selectedTeamId: string | null;
+  wildRoster: PokemonInstance[];
+  arena: ArenaState;
+
+  setActiveTab: (tab: AppTab) => void;
+  setDefenseMode: (mode: DefenseRuleMode) => void;
+  setWeather: (weather: WeatherId) => void;
+  updateTrainer: (patch: Partial<Trainer>) => void;
+
+  setSelectedTeamId: (id: string | null) => void;
+  addPokemonToTeam: (pokemon: PokemonInstance) => { ok: boolean; reason?: string };
+  removePokemonFromTeam: (instanceId: string) => void;
+  updatePokemon: (
+    instanceId: string,
+    updater:
+      | Partial<PokemonInstance>
+      | ((prev: PokemonInstance) => PokemonInstance),
+  ) => void;
+
+  addWildPokemon: (pokemon: PokemonInstance) => void;
+  removeWildPokemon: (instanceId: string) => void;
+
+  setArenaAttacker: (instanceId: string | null) => void;
+  setArenaDefender: (instanceId: string | null) => void;
+  swapArenaCombatants: () => void;
+  sendPokemonToArenaAsAttacker: (instanceId: string) => void;
+  sendWildToArenaAsDefender: (pokemon: PokemonInstance) => void;
+  setArenaActionNumber: (side: 'attacker' | 'defender', actionNum: number) => void;
+  setArenaModifier: (
+    side: 'attacker' | 'defender',
+    key: keyof StatModifiers,
+    value: number,
+  ) => void;
+  applyArenaMoveStatChange: (
+    side: 'attacker' | 'defender',
+    key: keyof StatModifiers,
+    delta: number,
+  ) => {
+    changed: boolean;
+    netValue: number;
+    buff: number;
+    debuff: number;
+  };
+  resetArenaModifiers: (side: 'attacker' | 'defender') => void;
+  advanceArenaRound: () => void;
+  resetArenaEncounter: () => void;
+  appendCombatLog: (
+    kind: CombatLogEntry['kind'],
+    text: string,
+  ) => void;
+  clearCombatLog: () => void;
+
+  exportStateJson: () => string;
+  importStateJson: (
+    raw: string,
+  ) => { ok: true; count: number } | { ok: false; error: string };
+  resetToDefaults: () => void;
+}
+
+export const useGameStore = create<GameStoreState>()(
+  persist(
+    (set, get) => ({
+      activeTab: 'team',
+      defenseMode: 'videogame',
+      weather: 'none',
+      trainer: createInitialTrainer(),
+      team: createInitialTeam(),
+      selectedTeamId: 'starter-bulbasaur',
+      wildRoster: createInitialWildRoster(),
+      arena: createInitialArena(),
+
+      setActiveTab: (tab) => set({ activeTab: tab }),
+      setDefenseMode: (mode) => set({ defenseMode: mode }),
+      setWeather: (weather) => set({ weather }),
+      updateTrainer: (patch) =>
+        set((state) => ({ trainer: { ...state.trainer, ...patch } })),
+
+      setSelectedTeamId: (id) => set({ selectedTeamId: id }),
+
+      addPokemonToTeam: (pokemon) => {
+        const current = get().team;
+        if (current.length >= 6) {
+          return {
+            ok: false,
+            reason: 'Squadra al completo (massimo 6 Pokémon in squadra secondo il manuale).',
+          };
+        }
+        set({
+          team: [...current, pokemon],
+          selectedTeamId: pokemon.instanceId,
+        });
+        return { ok: true };
+      },
+
+      removePokemonFromTeam: (instanceId) =>
+        set((state) => {
+          const nextTeam = state.team.filter((p) => p.instanceId !== instanceId);
+          const nextSelected =
+            state.selectedTeamId === instanceId
+              ? nextTeam[0]?.instanceId ?? null
+              : state.selectedTeamId;
+          const nextArena = { ...state.arena };
+          if (nextArena.attackerId === instanceId) {
+            nextArena.attackerId = nextTeam[0]?.instanceId ?? null;
+          }
+          if (nextArena.defenderId === instanceId) {
+            nextArena.defenderId = state.wildRoster[0]?.instanceId ?? null;
+          }
+          return {
+            team: nextTeam,
+            selectedTeamId: nextSelected,
+            arena: nextArena,
+          };
+        }),
+
+      updatePokemon: (instanceId, updater) =>
+        set((state) => {
+          const apply = (p: PokemonInstance): PokemonInstance => {
+            if (p.instanceId !== instanceId) return p;
+            return typeof updater === 'function'
+              ? updater(p)
+              : { ...p, ...updater };
+          };
+          return {
+            team: state.team.map(apply),
+            wildRoster: state.wildRoster.map(apply),
+          };
+        }),
+
+      addWildPokemon: (pokemon) =>
+        set((state) => ({
+          wildRoster: [pokemon, ...state.wildRoster.slice(0, 14)],
+        })),
+
+      removeWildPokemon: (instanceId) =>
+        set((state) => {
+          const nextWild = state.wildRoster.filter(
+            (w) => w.instanceId !== instanceId,
+          );
+          const nextArena = { ...state.arena };
+          if (nextArena.defenderId === instanceId) {
+            nextArena.defenderId = nextWild[0]?.instanceId ?? null;
+          }
+          if (nextArena.attackerId === instanceId) {
+            nextArena.attackerId = state.team[0]?.instanceId ?? null;
+          }
+          return { wildRoster: nextWild, arena: nextArena };
+        }),
+
+      setArenaAttacker: (instanceId) =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            attackerId: instanceId,
+            attackerModifiers: {},
+            attackerModifierChannels: {},
+            attackerActionNumber: 1,
+          },
+        })),
+
+      setArenaDefender: (instanceId) =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            defenderId: instanceId,
+            defenderModifiers: {},
+            defenderModifierChannels: {},
+            defenderActionNumber: 1,
+          },
+        })),
+
+      swapArenaCombatants: () =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            attackerId: state.arena.defenderId,
+            defenderId: state.arena.attackerId,
+            attackerModifiers: state.arena.defenderModifiers,
+            defenderModifiers: state.arena.attackerModifiers,
+            attackerModifierChannels: state.arena.defenderModifierChannels ?? {},
+            defenderModifierChannels: state.arena.attackerModifierChannels ?? {},
+            attackerActionNumber: state.arena.defenderActionNumber,
+            defenderActionNumber: state.arena.attackerActionNumber,
+          },
+        })),
+
+      sendPokemonToArenaAsAttacker: (instanceId) =>
+        set((state) => ({
+          activeTab: 'arena',
+          arena: {
+            ...state.arena,
+            attackerId: instanceId,
+            attackerModifiers: {},
+            attackerModifierChannels: {},
+            attackerActionNumber: 1,
+          },
+        })),
+
+      sendWildToArenaAsDefender: (pokemon) =>
+        set((state) => {
+          const exists = state.wildRoster.some(
+            (w) => w.instanceId === pokemon.instanceId,
+          );
+          const nextWild = exists
+            ? state.wildRoster.map((w) =>
+                w.instanceId === pokemon.instanceId ? pokemon : w,
+              )
+            : [pokemon, ...state.wildRoster.slice(0, 14)];
+
+          return {
+            activeTab: 'arena',
+            wildRoster: nextWild,
+            arena: {
+              ...state.arena,
+              defenderId: pokemon.instanceId,
+              defenderModifiers: {},
+              defenderModifierChannels: {},
+              defenderActionNumber: 1,
+              round: 1,
+            },
+          };
+        }),
+
+      setArenaActionNumber: (side, actionNum) =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            [side === 'attacker'
+              ? 'attackerActionNumber'
+              : 'defenderActionNumber']: Math.min(5, Math.max(1, actionNum)),
+          },
+        })),
+
+      setArenaModifier: (side, key, value) =>
+        set((state) => {
+          const modKey =
+            side === 'attacker' ? 'attackerModifiers' : 'defenderModifiers';
+          const chanKey =
+            side === 'attacker'
+              ? 'attackerModifierChannels'
+              : 'defenderModifierChannels';
+          const clamped = Math.min(3, Math.max(-3, value));
+          const nextChannels: DetailedStatModifiers = {
+            ...(state.arena[chanKey] ?? {}),
+            [key]: {
+              buff: Math.max(0, clamped),
+              debuff: Math.max(0, -clamped),
+            },
+          };
+          return {
+            arena: {
+              ...state.arena,
+              [modKey]: {
+                ...state.arena[modKey],
+                [key]: clamped,
+              },
+              [chanKey]: nextChannels,
+            },
+          };
+        }),
+
+      applyArenaMoveStatChange: (side, key, delta) => {
+        const state = get();
+        const modKey =
+          side === 'attacker' ? 'attackerModifiers' : 'defenderModifiers';
+        const chanKey =
+          side === 'attacker'
+            ? 'attackerModifierChannels'
+            : 'defenderModifierChannels';
+        const fallbackNet = state.arena[modKey][key] ?? 0;
+        const result = applyNonStackingStatChange(
+          state.arena[chanKey],
+          key,
+          delta,
+          fallbackNet,
+        );
+        const nextChannels: DetailedStatModifiers = result.next;
+        set((s) => ({
+          arena: {
+            ...s.arena,
+            [modKey]: {
+              ...s.arena[modKey],
+              [key]: result.netValue,
+            },
+            [chanKey]: nextChannels,
+          },
+        }));
+        return {
+          changed: result.changed,
+          netValue: result.netValue,
+          buff: result.buff,
+          debuff: result.debuff,
+        };
+      },
+
+      resetArenaModifiers: (side) =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            [side === 'attacker' ? 'attackerModifiers' : 'defenderModifiers']:
+              {},
+            [side === 'attacker'
+              ? 'attackerModifierChannels'
+              : 'defenderModifierChannels']: {},
+          },
+        })),
+
+      advanceArenaRound: () =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            round: state.arena.round + 1,
+            attackerActionNumber: 1,
+            defenderActionNumber: 1,
+          },
+        })),
+
+      resetArenaEncounter: () =>
+        set((state) => ({
+          arena: {
+            ...state.arena,
+            round: 1,
+            attackerActionNumber: 1,
+            defenderActionNumber: 1,
+            attackerModifiers: {},
+            defenderModifiers: {},
+            attackerModifierChannels: {},
+            defenderModifierChannels: {},
+          },
+        })),
+
+      appendCombatLog: (kind, text) =>
+        set((state) => {
+          const entry: CombatLogEntry = {
+            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: new Date().toLocaleTimeString('it-IT', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            round: state.arena.round,
+            kind,
+            text,
+          };
+          return {
+            arena: {
+              ...state.arena,
+              combatLog: [entry, ...state.arena.combatLog].slice(0, 40),
+            },
+          };
+        }),
+
+      clearCombatLog: () =>
+        set((state) => ({
+          arena: { ...state.arena, combatLog: [] },
+        })),
+
+      exportStateJson: () => {
+        const state = get();
+        const payload: AppSavePayload = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          defenseMode: state.defenseMode,
+          trainer: state.trainer,
+          team: state.team,
+          wildRoster: state.wildRoster,
+        };
+        return JSON.stringify(payload, null, 2);
+      },
+
+      importStateJson: (raw) => {
+        try {
+          const parsed = JSON.parse(raw) as Partial<AppSavePayload>;
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            parsed.version !== 1 ||
+            !parsed.trainer ||
+            !Array.isArray(parsed.team)
+          ) {
+            return {
+              ok: false,
+              error:
+                'File JSON non valido: struttura Pokérole 3.0 (versione 1) non riconosciuta.',
+            };
+          }
+
+          for (const p of parsed.team) {
+            if (
+              !p ||
+              typeof p.instanceId !== 'string' ||
+              typeof p.speciesId !== 'string' ||
+              !p.attributes ||
+              !Array.isArray(p.knownMoveIds)
+            ) {
+              return {
+                ok: false,
+                error:
+                  'Uno dei Pokémon nella squadra contiene dati incompleti o corrotti.',
+              };
+            }
+          }
+
+          const importedTeam = parsed.team.slice(0, 6);
+          const importedWild = Array.isArray(parsed.wildRoster)
+            ? parsed.wildRoster
+            : get().wildRoster;
+
+          set((state) => ({
+            defenseMode:
+              parsed.defenseMode === 'tabletop' ? 'tabletop' : 'videogame',
+            trainer: { ...createInitialTrainer(), ...parsed.trainer },
+            team: importedTeam,
+            selectedTeamId: importedTeam[0]?.instanceId ?? null,
+            wildRoster: importedWild,
+            arena: {
+              ...state.arena,
+              attackerId: importedTeam[0]?.instanceId ?? null,
+              defenderId: importedWild[0]?.instanceId ?? null,
+              round: 1,
+              attackerActionNumber: 1,
+              defenderActionNumber: 1,
+              attackerModifiers: {},
+              defenderModifiers: {},
+              attackerModifierChannels: {},
+              defenderModifierChannels: {},
+            },
+          }));
+
+          return { ok: true, count: importedTeam.length };
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              err instanceof Error
+                ? `JSON malformato: ${err.message}`
+                : 'Errore nella lettura del JSON.',
+          };
+        }
+      },
+
+      resetToDefaults: () =>
+        set({
+          activeTab: 'team',
+          defenseMode: 'videogame',
+          weather: 'none',
+          trainer: createInitialTrainer(),
+          team: createInitialTeam(),
+          selectedTeamId: 'starter-bulbasaur',
+          wildRoster: createInitialWildRoster(),
+          arena: createInitialArena(),
+        }),
+    }),
+    {
+      name: 'pokerole-3-companion-v1',
+      partialize: (state) => ({
+        activeTab: state.activeTab,
+        defenseMode: state.defenseMode,
+        weather: state.weather,
+        trainer: state.trainer,
+        team: state.team,
+        selectedTeamId: state.selectedTeamId,
+        wildRoster: state.wildRoster,
+        arena: state.arena,
+      }),
+    },
+  ),
+);

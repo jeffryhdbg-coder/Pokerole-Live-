@@ -1,0 +1,263 @@
+import {
+  probabilityAtLeastSuccesses,
+  rollDicePool,
+  type DiceRollResult,
+} from './dice';
+import { RANK_CONFIGS, calculateDerivedStats } from './ranks';
+import type {
+  DefenseRuleMode,
+  PokeBallId,
+  PokemonInstance,
+  PokemonSpecies,
+} from '../types';
+
+export interface PokeBallConfig {
+  id: PokeBallId;
+  nameIt: string;
+  baseDice: number;
+  isAutomatic?: boolean;
+  descriptionIt: string;
+}
+
+export const POKEBALL_CONFIGS: Record<PokeBallId, PokeBallConfig> = {
+  'poke-ball': {
+    id: 'poke-ball',
+    nameIt: 'Poké Ball',
+    baseDice: 4,
+    descriptionIt: 'Sigillo standard da 4 dadi.',
+  },
+  'great-ball': {
+    id: 'great-ball',
+    nameIt: 'Mega Ball',
+    baseDice: 6,
+    descriptionIt: 'Sigillo rinforzato da 6 dadi.',
+  },
+  'ultra-ball': {
+    id: 'ultra-ball',
+    nameIt: 'Ultra Ball',
+    baseDice: 8,
+    descriptionIt: 'Sigillo avanzato da 8 dadi.',
+  },
+  'dusk-ball': {
+    id: 'dusk-ball',
+    nameIt: 'Scuro Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi base (+4 in caverna, +5 di notte, max 9 dadi).',
+  },
+  'fast-ball': {
+    id: 'fast-ball',
+    nameIt: 'Rapid Ball',
+    baseDice: 4,
+    descriptionIt: 'Sigillo pari alla Destrezza del bersaglio (max 9 dadi).',
+  },
+  'heavy-ball': {
+    id: 'heavy-ball',
+    nameIt: 'Peso Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi base +1 dado ogni 25 kg di peso (max +5, tot 9).',
+  },
+  'quick-ball': {
+    id: 'quick-ball',
+    nameIt: 'Velox Ball',
+    baseDice: 9,
+    descriptionIt: '9 dadi al 1° Round, −2 dadi per ogni Round successivo.',
+  },
+  'luxury-ball': {
+    id: 'luxury-ball',
+    nameIt: 'Chic Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi. Aumenta di +1 la Felicità iniziale alla cattura.',
+  },
+  'master-ball': {
+    id: 'master-ball',
+    nameIt: 'Master Ball',
+    baseDice: 0,
+    isAutomatic: true,
+    descriptionIt: 'Cattura qualsiasi Pokémon senza tirare dadi.',
+  },
+};
+
+export interface CaptureOptions {
+  inCave?: boolean;
+  isNight?: boolean;
+  round?: number;
+  defenseMode?: DefenseRuleMode;
+}
+
+export interface CaptureParameters {
+  ball: PokeBallConfig;
+  requiredSuccesses: number;
+  sealDice: number;
+  hpBonus: number;
+  statusBonus: number;
+  bonusSuccesses: number;
+  faintedPenalty: boolean;
+  neededRollSuccesses: number;
+  probability: number;
+  formulaText: string;
+}
+
+export type CaptureOutcome = 'caught' | 'escaped' | 'critical_failure';
+
+export interface CaptureAttemptResult {
+  parameters: CaptureParameters;
+  roll: DiceRollResult;
+  totalSuccesses: number;
+  outcome: CaptureOutcome;
+  ballDestroyed: boolean;
+  caughtPokemon: PokemonInstance | null;
+  summaryText: string;
+}
+
+export function calculateCaptureParameters(
+  wildPokemon: PokemonInstance,
+  species: PokemonSpecies,
+  ballId: PokeBallId,
+  options: CaptureOptions = {},
+): CaptureParameters {
+  const ball = POKEBALL_CONFIGS[ballId];
+  const rankCfg = RANK_CONFIGS[wildPokemon.rank];
+  const requiredSuccesses = rankCfg.catchRequired;
+  const defenseMode = options.defenseMode ?? 'videogame';
+  const derived = calculateDerivedStats(wildPokemon, species, defenseMode);
+
+  let sealDice = ball.baseDice;
+  if (ballId === 'dusk-ball') {
+    const caveBonus = options.inCave ? 4 : 0;
+    const nightBonus = options.isNight ? 5 : 0;
+    sealDice = Math.min(9, 4 + caveBonus + nightBonus);
+  } else if (ballId === 'fast-ball') {
+    sealDice = Math.min(9, Math.max(1, wildPokemon.attributes.dexterity));
+  } else if (ballId === 'heavy-ball') {
+    const weightBonus = Math.min(5, Math.floor(species.weightKg / 25));
+    sealDice = 4 + weightBonus;
+  } else if (ballId === 'quick-ball') {
+    const round = Math.max(1, options.round ?? 1);
+    sealDice = Math.max(1, 9 - 2 * (round - 1));
+  }
+
+  const faintedPenalty = wildPokemon.currentHp <= 0;
+  let hpBonus = 0;
+  let statusBonus = 0;
+
+  if (!faintedPenalty) {
+    if (wildPokemon.currentHp === 1) {
+      hpBonus = 2;
+    } else if (wildPokemon.currentHp <= Math.floor(derived.maxHp / 2)) {
+      hpBonus = 1;
+    }
+    // Status Ailments grant +1 each (excluding volatile Confusion).
+    statusBonus = wildPokemon.statuses.filter((s) => s.id !== 'confusion').length;
+  }
+
+  const bonusSuccesses = faintedPenalty ? 0 : hpBonus + statusBonus;
+  const neededRollSuccesses = Math.max(0, requiredSuccesses - bonusSuccesses);
+  const probability = ball.isAutomatic
+    ? 1
+    : probabilityAtLeastSuccesses(sealDice, neededRollSuccesses);
+
+  const bonusParts: string[] = [];
+  if (hpBonus > 0) bonusParts.push(`+${hpBonus} PS`);
+  if (statusBonus > 0) bonusParts.push(`+${statusBonus} Stato`);
+
+  const formulaText = ball.isAutomatic
+    ? `Master Ball → Cattura Garantita (Richiesti: ${requiredSuccesses})`
+    : `${ball.nameIt} (${sealDice} d6)${
+        bonusParts.length > 0 ? ` ${bonusParts.join(' ')}` : ''
+      } vs ${requiredSuccesses} successi richiesti (${rankCfg.nameIt})`;
+
+  return {
+    ball,
+    requiredSuccesses,
+    sealDice,
+    hpBonus,
+    statusBonus,
+    bonusSuccesses,
+    faintedPenalty,
+    neededRollSuccesses,
+    probability,
+    formulaText,
+  };
+}
+
+export function attemptCapture(
+  wildPokemon: PokemonInstance,
+  species: PokemonSpecies,
+  ballId: PokeBallId,
+  options: CaptureOptions = {},
+  rng: () => number = Math.random,
+): CaptureAttemptResult {
+  const parameters = calculateCaptureParameters(
+    wildPokemon,
+    species,
+    ballId,
+    options,
+  );
+
+  if (parameters.ball.isAutomatic) {
+    const happiness = parameters.faintedPenalty ? 0 : 2;
+    const loyalty = parameters.faintedPenalty ? 0 : 1;
+    const caughtPokemon: PokemonInstance = {
+      ...wildPokemon,
+      instanceId: `caught-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      isWild: false,
+      happiness,
+      loyalty,
+    };
+    return {
+      parameters,
+      roll: { dice: [], successes: 0, diceCount: 0 },
+      totalSuccesses: parameters.requiredSuccesses,
+      outcome: 'caught',
+      ballDestroyed: false,
+      caughtPokemon,
+      summaryText: `${wildPokemon.nickname} catturato con Master Ball!`,
+    };
+  }
+
+  const roll = rollDicePool(parameters.sealDice, rng);
+  const totalSuccesses = roll.successes + parameters.bonusSuccesses;
+
+  let outcome: CaptureOutcome = 'escaped';
+  let ballDestroyed = false;
+
+  if (totalSuccesses >= parameters.requiredSuccesses) {
+    outcome = 'caught';
+  } else if (totalSuccesses <= parameters.requiredSuccesses - 3) {
+    outcome = 'critical_failure';
+    ballDestroyed = true;
+  }
+
+  let caughtPokemon: PokemonInstance | null = null;
+  if (outcome === 'caught') {
+    const baseHappiness = parameters.faintedPenalty
+      ? 0
+      : 2 + (ballId === 'luxury-ball' ? 1 : 0);
+    const baseLoyalty = parameters.faintedPenalty ? 0 : 1;
+
+    caughtPokemon = {
+      ...wildPokemon,
+      instanceId: `caught-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      isWild: false,
+      happiness: baseHappiness,
+      loyalty: baseLoyalty,
+    };
+  }
+
+  const outcomeMessage =
+    outcome === 'caught'
+      ? `Catturato! (${totalSuccesses}/${parameters.requiredSuccesses} successi)`
+      : outcome === 'critical_failure'
+        ? `Fallimento Critico! ${wildPokemon.nickname} si libera e la ${parameters.ball.nameIt} è inutilizzabile (${totalSuccesses}/${parameters.requiredSuccesses}).`
+        : `Quasi! ${wildPokemon.nickname} si libera, ma puoi recuperare la ${parameters.ball.nameIt} (${totalSuccesses}/${parameters.requiredSuccesses}).`;
+
+  return {
+    parameters,
+    roll,
+    totalSuccesses,
+    outcome,
+    ballDestroyed,
+    caughtPokemon,
+    summaryText: outcomeMessage,
+  };
+}

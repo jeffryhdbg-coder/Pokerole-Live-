@@ -1,0 +1,139 @@
+{
+  "Normal": {
+    "nameIt": "Normale",
+    "color": "#9ca3af",
+    "resistances": [],
+    "weaknesses": ["Fight"],
+    "immunities": ["Ghost"]
+  },
+  "Bug": {
+    "nameIt": "Coleottero",
+    "color": "#84cc16",
+    "resistances": ["Fight", "Grass", "Ground"],
+    "weaknesses": ["Fire", "Flying", "Rock"],
+    "immunities": []
+  },
+  "Dark": {
+    "nameIt": "Buio",
+    "color": "#64748b",
+    "resistances": ["Dark", "Ghost"],
+    "weaknesses": ["Bug", "Fairy", "Fight"],
+    "immunities": ["Psychic"]
+  },
+  "Dragon": {
+    "nameIt": "Drago",
+    "color": "#6366f1",
+    "resistances": ["Electric", "Fire", "Grass", "Water"],
+    "weaknesses": ["Dragon", "Fairy", "Ice"],
+    "immunities": []
+  },
+  "Electric": {
+    "nameIt": "Elettro",
+    "color": "#eab308",
+    "resistances": ["Electric", "Flying", "Steel"],
+    "weaknesses": ["Ground"],
+    "immunities": []
+  },
+  "Fairy": {
+    "nameIt": "Folletto",
+    "color": "#ec4899",
+    "resistances": ["Bug", "Dark", "Fight"],
+    "weaknesses": ["Poison", "Steel"],
+    "immunities": ["Dragon"]
+  },
+  "Fight": {
+    "nameIt": "Lotta",
+    "color": "#c2410c",
+    "resistances": ["Bug", "Dark", "Rock"],
+    "weaknesses": ["Fairy", "Flying", "Psychic"],
+    "immunities": []
+  },
+  "Fire": {
+    "nameIt": "Fuoco",
+    "color": "#ef4444",
+    "resistances": ["Bug", "Fairy", "Fire", "Grass", "Ice", "Steel"],
+    "weaknesses": ["Ground", "Rock", "Water"],
+    "immunities": []
+  },
+  "Flying": {
+    "nameIt": "Volante",
+    "color": "#60a5fa",
+    "resistances": ["Bug", "Fight", "Grass"],
+    "weaknesses": ["Electric", "Ice", "Rock"],
+    "immunities": ["Ground"]
+  },
+  "Ghost": {
+    "nameIt": "Spettro",
+    "color": "#7c3aed",
+    "resistances": ["Bug", "Poison"],
+    "weaknesses": ["Dark", "Ghost"],
+    "immunities": ["Fight", "Normal"]
+  },
+  "Grass": {
+    "nameIt": "Erba",
+    "color": "#22c55e",
+    "resistances": ["Electric", "Grass", "Ground", "Water"],
+    "weaknesses": ["Bug", "Fire", "Flying", "Ice", "Poison"],
+    "immunities": []
+  },
+  "Ground": {
+    "nameIt": "Terra",
+    "color": "#d97706",
+    "resistances": ["Poison", "Rock"],
+    "weaknesses": ["Grass", "Ice", "Water"],
+    "immunities": ["Electric"]
+  },
+  "Ice": {
+    "nameIt": "Ghiaccio",
+    "color": "#06b6d4",
+    "resistances": ["Ice"],
+    "weaknesses": ["Fight", "Fire", "Rock", "Steel"],
+    "immunities": []
+  },
+  "Poison": {
+    "nameIt": "Veleno",
+    "color": "#a855f7",
+    "resistances": ["Bug", "Fairy", "Fight", "Grass", "Poison"],
+    "weaknesses": ["Ground", "Psychic"],
+    "immunities": []
+  },
+  "Psychic": {
+    "nameIt": "Psico",
+    "color": "#f43f5e",
+    "resistances": ["Fight", "Psychic"],
+    "weaknesses": ["Bug", "Dark", "Ghost"],
+    "immunities": []
+  },
+  "Rock": {
+    "nameIt": "Roccia",
+    "color": "#a8a29e",
+    "resistances": ["Fire", "Flying", "Normal", "Poison"],
+    "weaknesses": ["Grass", "Ground", "Fight", "Steel", "Water"],
+    "immunities": []
+  },
+  "Steel": {
+    "nameIt": "Acciaio",
+    "color": "#94a3b8",
+    "resistances": [
+      "Bug",
+      "Dragon",
+      "Flying",
+      "Fairy",
+      "Grass",
+      "Ice",
+      "Normal",
+      "Psychic",
+      "Rock",
+      "Steel"
+    ],
+    "weaknesses": ["Fight", "Fire", "Ground"],
+    "immunities": ["Poison"]
+  },
+  "Water": {
+    "nameIt": "Acqua",
+    "color": "#3b82f6",
+    "resistances": ["Fire", "Ice", "Steel", "Water"],
+    "weaknesses": ["Electric", "Grass"],
+    "immunities": []
+  }
+}

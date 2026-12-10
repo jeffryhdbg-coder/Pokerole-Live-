@@ -1,0 +1,348 @@
+import { useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Crown,
+  Download,
+  Radio,
+  Shield,
+  Swords,
+  Upload,
+  User,
+  Users,
+} from 'lucide-react';
+import { useGameStore, type AppTab } from '../store/useGameStore';
+import { useRoomStore } from '../store/useRoomStore';
+import { LiveRoomDialog } from './LiveRoomDialog';
+import { TrainerDialog } from './TrainerDialog';
+
+const TABS: Array<{ id: AppTab; label: string; icon: typeof Users }> = [
+  { id: 'team', label: 'Squadra & Schede', icon: Users },
+  { id: 'arena', label: 'Arena', icon: Swords },
+  { id: 'master', label: 'Pannello Master', icon: Crown },
+];
+
+export function Navbar() {
+  const activeTab = useGameStore((s) => s.activeTab);
+  const setActiveTab = useGameStore((s) => s.setActiveTab);
+  const defenseMode = useGameStore((s) => s.defenseMode);
+  const setDefenseMode = useGameStore((s) => s.setDefenseMode);
+  const trainer = useGameStore((s) => s.trainer);
+  const exportStateJson = useGameStore((s) => s.exportStateJson);
+  const importStateJson = useGameStore((s) => s.importStateJson);
+
+  const roomStatus = useRoomStore((s) => s.status);
+  const roomCode = useRoomStore((s) => s.roomCode);
+  const roomDoc = useRoomStore((s) => s.roomDoc);
+  const roomIsOnline = useRoomStore((s) => s.isOnline);
+  const setRoomDefenseMode = useRoomStore((s) => s.setRoomDefenseMode);
+
+  const isRoomLive = Boolean(
+    roomCode && (roomStatus === 'connected' || roomStatus === 'reconnecting'),
+  );
+  const effectiveDefenseMode =
+    isRoomLive && roomDoc ? roomDoc.defenseMode : defenseMode;
+  const participantCount = roomDoc
+    ? Object.keys(roomDoc.players ?? {}).length
+    : 0;
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const [trainerOpen, setTrainerOpen] = useState(false);
+  const [roomOpen, setRoomOpen] = useState(false);
+  const [navCopied, setNavCopied] = useState(false);
+  const [toast, setToast] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const showToast = (kind: 'success' | 'error', text: string) => {
+    setToast({ kind, text });
+    window.setTimeout(() => {
+      setToast((current) => (current?.text === text ? null : current));
+    }, 4500);
+  };
+
+  const handleCopyRoomCode = async () => {
+    if (!roomCode) return;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(roomCode);
+      copied = true;
+    } catch {
+      const previousFocus = document.activeElement as HTMLElement | null;
+      const field = document.createElement('textarea');
+      field.value = roomCode;
+      field.setAttribute('readonly', '');
+      field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+      document.body.append(field);
+      field.select();
+      try {
+        copied = document.execCommand('copy');
+      } finally {
+        field.remove();
+        previousFocus?.focus({ preventScroll: true });
+      }
+    }
+
+    if (copied) {
+      setNavCopied(true);
+      showToast('success', `Codice stanza ${roomCode} copiato negli appunti.`);
+      copyTimerRef.current = window.setTimeout(() => {
+        setNavCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } else {
+      showToast('error', 'Impossibile copiare automaticamente il codice.');
+    }
+  };
+
+  const handleExport = () => {
+    const json = exportStateJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    anchor.href = url;
+    anchor.download = `pokerole-3-backup-${dateStamp}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    showToast('success', 'Backup JSON esportato con successo.');
+  };
+
+  const handleImportClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const content = await file.text();
+      const result = importStateJson(content);
+      if (result.ok) {
+        showToast(
+          'success',
+          `Importati ${result.count} Pokémon e scheda Allenatore.`,
+        );
+      } else {
+        showToast('error', result.error);
+      }
+    } catch {
+      showToast('error', 'Impossibile leggere il file selezionato.');
+    }
+  };
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-[#283142] bg-[#151922]/95 backdrop-blur-md">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#303a4f] bg-[#1c222e]">
+            <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
+              <circle
+                cx="12"
+                cy="12"
+                r="10"
+                fill="#10141c"
+                stroke="#e5484d"
+                strokeWidth="1.5"
+              />
+              <path d="M2.5 12a9.5 9.5 0 0 1 19 0h-19Z" fill="#e5484d" />
+              <rect x="2" y="11" width="20" height="2" fill="#0d1015" />
+              <circle cx="12" cy="12" r="3" fill="#0d1015" />
+              <circle cx="12" cy="12" r="1.6" fill="#f1f5f9" />
+            </svg>
+          </div>
+          <div>
+            <span className="font-display block text-base font-bold tracking-tight text-slate-100">
+              Pokérole 3.0
+            </span>
+            <span className="block text-[11px] text-slate-400">
+              Companion GdR
+            </span>
+          </div>
+        </div>
+
+        <nav aria-label="Principale" className="order-3 w-full md:order-2 md:w-auto">
+          <div
+            role="tablist"
+            aria-label="Sezioni principali"
+            className="grid grid-cols-3 gap-1 rounded-xl border border-[#283142] bg-[#10141c] p-1 md:flex"
+          >
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  id={`tab-${tab.id}`}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors sm:flex-row sm:gap-2 sm:px-3 sm:py-2 sm:text-sm ${
+                    selected
+                      ? 'bg-[#e5484d] text-white'
+                      : 'text-slate-300 hover:bg-[#1c222e] hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="leading-tight text-center">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        <div className="order-2 flex flex-wrap items-center gap-2 md:order-3">
+          <div className="hidden items-center gap-1.5 rounded-lg border border-[#283142] bg-[#10141c] px-2.5 py-1.5 lg:flex">
+            <Shield className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <label
+              htmlFor="defense-rule-select"
+              className="text-xs text-slate-400"
+            >
+              Difese:
+            </label>
+            <select
+              id="defense-rule-select"
+              value={effectiveDefenseMode}
+              onChange={(e) => {
+                const mode = e.target.value as 'videogame' | 'tabletop';
+                setDefenseMode(mode);
+                if (isRoomLive) {
+                  void setRoomDefenseMode(mode);
+                }
+              }}
+              className="bg-transparent text-xs font-medium text-slate-100 focus:outline-none"
+            >
+              <option value="videogame" className="bg-[#151922]">
+                Videogioco (Vit / Per)
+              </option>
+              <option value="tabletop" className="bg-[#151922]">
+                Tavolo (Vit / Vit)
+              </option>
+            </select>
+          </div>
+
+          {isRoomLive && roomCode ? (
+            <div className="inline-flex items-center overflow-hidden rounded-lg border border-emerald-500/45 bg-emerald-500/10">
+              <button
+                type="button"
+                onClick={() => setRoomOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/20"
+                title="Gestisci Stanza Live"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    roomIsOnline && roomStatus === 'connected'
+                      ? 'bg-emerald-400 animate-pulse'
+                      : 'bg-amber-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Stanza</span>
+                <span className="font-mono-num font-bold">{roomCode}</span>
+                {participantCount > 0 && (
+                  <span className="rounded bg-emerald-500/20 px-1 text-[10px] text-emerald-200">
+                    {participantCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyRoomCode}
+                aria-label="Copia codice stanza"
+                title="Copia codice stanza"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center border-l border-emerald-500/35 px-2 py-1.5 text-emerald-200 transition-colors hover:bg-emerald-500/20"
+              >
+                {navCopied ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setRoomOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+            >
+              <Radio className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Stanza Live</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setTrainerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+          >
+            <User className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            <span>{trainer.name}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExport}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+          >
+            <Download className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Esporta JSON</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleImportClick}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#1c222e] px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-[#262f40]"
+          >
+            <Upload className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+            <span>Importa JSON</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleFileChange}
+            className="sr-only"
+            aria-label="Seleziona file JSON da importare"
+          />
+        </div>
+      </div>
+
+      <div aria-live="polite" className="mx-auto max-w-7xl px-4">
+        {toast && (
+          <div
+            role="status"
+            className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
+              toast.kind === 'success'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                : 'border-red-500/40 bg-red-500/10 text-red-200'
+            }`}
+          >
+            {toast.kind === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+        )}
+      </div>
+
+      <TrainerDialog open={trainerOpen} onClose={() => setTrainerOpen(false)} />
+      <LiveRoomDialog open={roomOpen} onClose={() => setRoomOpen(false)} />
+    </header>
+  );
+}

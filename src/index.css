@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  --bg-canvas: #0d1015;
+  --bg-surface: #151922;
+  --bg-elevated: #1c222e;
+  --bg-inset: #10141c;
+
+  --border-subtle: #283142;
+  --border-strong: #39465e;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --accent-crimson: #e5484d;
+  --accent-crimson-hover: #f2555a;
+  --accent-amber: #f0b429;
+  --accent-emerald: #34d399;
+  --accent-sky: #38bdf8;
+
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Space Grotesk', 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  scrollbar-color: #39465e #10141c;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #10141c;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #39465e;
+    border-radius: 5px;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: 2px;
+}
+
+dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  max-width: min(92vw, 680px);
+  width: 100%;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 65%);
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(6 8 12 / 78%);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@keyframes dice-pop {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.4;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.dice-face {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: dice-pop 0.18s ease-out both;
+  }
+}
+
+/* Defer off-screen layout/paint for long searchable pickers */
+.picker-item-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 64px;
+}
+
+@supports not (content-visibility: auto) {
+  .picker-item-deferred {
+    contain: layout style paint;
+  }
+}

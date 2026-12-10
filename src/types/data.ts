@@ -1,0 +1,107 @@
+import type {
+  AttributeOrTraitKey,
+  PhysicalAttributeKey,
+  PokemonType,
+  RankId,
+  SkillKey,
+  StatModifiers,
+  StatusAilmentId,
+} from './rules';
+
+export interface TypeChartEntry {
+  nameIt: string;
+  color: string;
+  resistances: PokemonType[];
+  weaknesses: PokemonType[];
+  immunities: PokemonType[];
+}
+
+export type TypeChart = Record<PokemonType, TypeChartEntry>;
+
+export type MoveCategory = 'Physical' | 'Special' | 'Support';
+
+export type MoveTarget =
+  | 'single'
+  | 'allFoes'
+  | 'self'
+  | 'ally'
+  | 'allies'
+  | 'area'
+  | 'battlefield';
+
+export interface MoveStatChange {
+  target: 'self' | 'foe';
+  stat: keyof StatModifiers;
+  delta: number;
+}
+
+export interface MoveChanceEffect {
+  dice: number;
+  status?: StatusAilmentId | 'flinch';
+  statChange?: MoveStatChange;
+  descriptionIt: string;
+}
+
+export interface MoveData {
+  id: string;
+  name: string;
+  nameIt: string;
+  type: PokemonType;
+  category: MoveCategory;
+  power: number;
+  accuracyAttributes: AttributeOrTraitKey[];
+  accuracySkills: SkillKey[];
+  damageAttributes?: PhysicalAttributeKey[];
+  target: MoveTarget;
+  lowAccuracy?: number;
+  highCritical?: boolean;
+  neverMiss?: boolean;
+  isRanged?: boolean;
+  isBite?: boolean;
+  isCutter?: boolean;
+  isSound?: boolean;
+  isPowder?: boolean;
+  isWind?: boolean;
+  isLethal?: boolean;
+  reaction?: number;
+  lateReaction?: number;
+  isShield?: boolean;
+  shieldReduction?: number;
+  healHp?: number;
+  costsWillPoint?: boolean;
+  guaranteedStatus?: StatusAilmentId;
+  statChanges?: MoveStatChange[];
+  chanceEffects?: MoveChanceEffect[];
+  effectIt: string;
+  flavorIt?: string;
+}
+
+export interface AbilityData {
+  id: string;
+  name: string;
+  nameIt: string;
+  descriptionIt: string;
+  effectIt: string;
+}
+
+export interface LearnsetEntry {
+  rank: RankId;
+  moveId: string;
+}
+
+export interface PokemonSpecies {
+  id: string;
+  dexNumber: number;
+  name: string;
+  types: [PokemonType] | [PokemonType, PokemonType];
+  baseHp: number;
+  suggestedRank: RankId;
+  evolutiveStage: 'First' | 'Second' | 'Final';
+  evolutionInfoIt: string;
+  heightM: number;
+  weightKg: number;
+  attributes: Record<PhysicalAttributeKey, { min: number; max: number }>;
+  abilities: string[];
+  descriptionIt: string;
+  learnset: LearnsetEntry[];
+}

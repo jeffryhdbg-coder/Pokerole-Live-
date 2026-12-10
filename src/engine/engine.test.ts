@@ -1,0 +1,942 @@
+import { describe, expect, it } from 'vitest';
+import pokedexData from '../../public/data/pokedex.json';
+import movesData from '../../public/data/moves.json';
+import typeChartData from '../../public/data/typeChart.json';
+import abilitiesData from '../../public/data/abilities.json';
+import {
+  POKEROLE_NATURES_IT,
+  RANK_CONFIGS,
+  RANK_ORDER,
+  applyDamageToPokemon,
+  applyNonStackingStatChange,
+  attemptCapture,
+  calculateAccuracyPool,
+  calculateCaptureParameters,
+  calculateDamagePool,
+  calculateDerivedStats,
+  createPokemonFromSpecies,
+  generateWildPokemon,
+  getLearnableMovesForRank,
+  getPainPenalization,
+  getSpentPoints,
+  getTypeEffectiveness,
+  inflictStatus,
+  probabilityAtLeastSuccesses,
+  processEndOfRoundStatuses,
+  rankUpPokemon,
+  resolveReaction,
+  rollAccuracy,
+  rollChanceDice,
+  rollDamage,
+  rollDicePool,
+  rollInitiative,
+  rollStatusRecovery,
+} from './index';
+import type {
+  AbilityData,
+  MoveData,
+  PokemonSpecies,
+  PokemonType,
+  TypeChart,
+} from '../types';
+
+const pokedex = pokedexData as PokemonSpecies[];
+const moves = movesData as MoveData[];
+const typeChart = typeChartData as TypeChart;
+const abilities = abilitiesData as AbilityData[];
+
+const speciesMap = Object.fromEntries(pokedex.map((p) => [p.id, p])) as Record<
+  string,
+  PokemonSpecies
+>;
+const movesMap = Object.fromEntries(moves.map((m) => [m.id, m])) as Record<
+  string,
+  MoveData
+>;
+const abilitiesMap = Object.fromEntries(
+  abilities.map((a) => [a.id, a]),
+) as Record<string, AbilityData>;
+
+/** Helper to create deterministic rng from fixed die faces [1..6]. */
+function seqRng(faces: number[]): () => number {
+  let i = 0;
+  return () => {
+    const face = faces[i % faces.length];
+    i++;
+    return (face - 0.5) / 6;
+  };
+}
+
+describe('JSON Data Integrity (Corebook 3.0)', () => {
+  it('contains all 18 Pokémon types in typeChart.json', () => {
+    const expectedTypes: PokemonType[] = [
+      'Normal',
+      'Bug',
+      'Dark',
+      'Dragon',
+      'Electric',
+      'Fairy',
+      'Fight',
+      'Fire',
+      'Flying',
+      'Ghost',
+      'Grass',
+      'Ground',
+      'Ice',
+      'Poison',
+      'Psychic',
+      'Rock',
+      'Steel',
+      'Water',
+    ];
+    expect(Object.keys(typeChart).sort()).toEqual(expectedTypes.sort());
+  });
+
+  it('loads full Corebook 3.0 scale datasets with zero duplicate IDs and valid cross-references', () => {
+    expect(pokedex.length).toBeGreaterThanOrEqual(1000);
+    expect(moves.length).toBeGreaterThanOrEqual(840);
+    expect(abilities.length).toBeGreaterThanOrEqual(300);
+
+    expect(new Set(pokedex.map((p) => p.id)).size).toBe(pokedex.length);
+    expect(new Set(moves.map((m) => m.id)).size).toBe(moves.length);
+    expect(new Set(abilities.map((a) => a.id)).size).toBe(abilities.length);
+
+    const rankSet = new Set<string>(RANK_ORDER);
+    const validCategories = new Set(['Physical', 'Special', 'Support']);
+
+    for (const sp of pokedex) {
+      expect(sp.name.trim().length).toBeGreaterThan(0);
+      expect(sp.name.startsWith('#')).toBe(false);
+      expect(sp.types.length).toBeGreaterThanOrEqual(1);
+      expect(sp.types.length).toBeLessThanOrEqual(2);
+      for (const t of sp.types) {
+        expect(typeChart[t]).toBeDefined();
+      }
+      expect(sp.baseHp).toBeGreaterThanOrEqual(1);
+      expect(rankSet.has(sp.suggestedRank)).toBe(true);
+      for (const attrRange of Object.values(sp.attributes)) {
+        expect(attrRange.min).toBeGreaterThanOrEqual(1);
+        expect(attrRange.max).toBeGreaterThanOrEqual(attrRange.min);
+        expect(attrRange.max).toBeLessThanOrEqual(12);
+      }
+      expect(sp.abilities.length).toBeGreaterThanOrEqual(1);
+      for (const ab of sp.abilities) {
+        expect(abilitiesMap[ab]).toBeDefined();
+      }
+      expect(sp.learnset.length).toBeGreaterThanOrEqual(1);
+      for (const entry of sp.learnset) {
+        expect(movesMap[entry.moveId]).toBeDefined();
+        expect(rankSet.has(entry.rank)).toBe(true);
+      }
+    }
+
+    for (const mv of moves) {
+      expect(mv.nameIt.trim().length).toBeGreaterThan(0);
+      expect(typeChart[mv.type]).toBeDefined();
+      expect(validCategories.has(mv.category)).toBe(true);
+      expect(mv.power).toBeGreaterThanOrEqual(0);
+      expect(mv.accuracyAttributes.length).toBeGreaterThanOrEqual(1);
+      expect(mv.accuracySkills.length).toBeGreaterThanOrEqual(1);
+      expect(mv.effectIt.trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it('preserves canonical starters and verified Corebook 3.0 extraction fixes', () => {
+    const starterChecks = [
+      {
+        id: 'bulbasaur',
+        dexNumber: 1,
+        types: ['Grass', 'Poison'],
+        baseHp: 3,
+        abilities: ['overgrow', 'chlorophyll'],
+      },
+      {
+        id: 'charmander',
+        dexNumber: 4,
+        types: ['Fire'],
+        baseHp: 3,
+        abilities: ['blaze', 'solar-power'],
+      },
+      {
+        id: 'squirtle',
+        dexNumber: 7,
+        types: ['Water'],
+        baseHp: 3,
+        abilities: ['torrent', 'rain-dish'],
+      },
+      {
+        id: 'pidgey',
+        dexNumber: 16,
+        types: ['Normal', 'Flying'],
+        baseHp: 3,
+        abilities: ['keen-eye', 'tangled-feet'],
+      },
+      {
+        id: 'rattata',
+        dexNumber: 19,
+        types: ['Normal'],
+        baseHp: 3,
+        abilities: ['run-away', 'guts'],
+      },
+      {
+        id: 'pikachu',
+        dexNumber: 25,
+        types: ['Electric'],
+        baseHp: 4,
+        abilities: ['static', 'lightning-rod'],
+      },
+    ];
+
+    for (const check of starterChecks) {
+      const sp = speciesMap[check.id];
+      expect(sp).toBeDefined();
+      expect(sp.dexNumber).toBe(check.dexNumber);
+      expect(sp.types).toEqual(check.types);
+      expect(sp.baseHp).toBe(check.baseHp);
+      expect(sp.abilities).toEqual(check.abilities);
+      expect(sp.learnset.length).toBeGreaterThanOrEqual(10);
+    }
+
+    // Verified header merge & move fixes
+    expect(speciesMap.scyther?.dexNumber).toBe(123);
+    expect(speciesMap.scyther?.name).toBe('Scyther');
+    expect(speciesMap.spinarak?.dexNumber).toBe(167);
+    expect(speciesMap.spinarak?.name).toBe('Spinarak');
+    expect(speciesMap.golurk?.dexNumber).toBe(623);
+    expect(speciesMap.golurk?.name).toBe('Golurk');
+
+    expect(movesMap.synthesis?.target).toBe('self');
+    expect(movesMap.synthesis?.healHp).toBe(3);
+
+    expect(movesMap.raggiometeora?.power).toBe(5);
+    expect(movesMap.sottilcorno?.power).toBe(3);
+    expect(movesMap.sottilcorno?.neverMiss).toBe(true);
+
+    expect(movesMap['gas-corrosivo']?.category).toBe('Support');
+    expect(movesMap['gas-corrosivo']?.power).toBe(0);
+    expect(movesMap.velenotela?.category).toBe('Support');
+    expect(movesMap.velenotela?.power).toBe(0);
+    expect(movesMap.velenotela?.effectIt.startsWith('Bersaglio Singolo.')).toBe(
+      true,
+    );
+    expect(movesMap.vastenergia?.nameIt).toBe('Vastenergia');
+    expect(movesMap.vastenergia?.power).toBe(3);
+  });
+});
+
+describe('Dice Engine (dice.ts)', () => {
+  it('counts 4, 5, 6 as 1 success each and 1, 2, 3 as 0', () => {
+    const res = rollDicePool(6, seqRng([1, 2, 3, 4, 5, 6]));
+    expect(res.dice).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(res.successes).toBe(3);
+    expect(res.diceCount).toBe(6);
+  });
+
+  it('handles 0 or negative dice pool gracefully', () => {
+    expect(rollDicePool(0)).toEqual({ dice: [], successes: 0, diceCount: 0 });
+    expect(rollDicePool(-3)).toEqual({ dice: [], successes: 0, diceCount: 0 });
+  });
+
+  it('triggers Chance Dice only when at least one 6 is rolled', () => {
+    expect(rollChanceDice(3, seqRng([4, 5, 5])).triggered).toBe(false);
+    expect(rollChanceDice(3, seqRng([1, 6, 2])).triggered).toBe(true);
+  });
+
+  it('calculates Initiative as Base Initiative + 1d6', () => {
+    const init = rollInitiative(6, seqRng([4]));
+    expect(init).toEqual({ base: 6, die: 4, total: 10 });
+  });
+
+  it('computes exact binomial probability for d6 success pools (p = 0.5)', () => {
+    // 4d6 >= 2 successes: 1 - (C(4,0)+C(4,1))/16 = 11/16 = 0.6875
+    expect(probabilityAtLeastSuccesses(4, 2)).toBeCloseTo(11 / 16, 6);
+    expect(probabilityAtLeastSuccesses(4, 0)).toBe(1);
+    expect(probabilityAtLeastSuccesses(4, 5)).toBe(0);
+  });
+});
+
+describe('Combat Engine (combat.ts)', () => {
+  it('computes single and dual type effectiveness including immunities and Lightning Rod', () => {
+    expect(getTypeEffectiveness('Fire', ['Grass'], typeChart).modifier).toBe(1);
+    expect(getTypeEffectiveness('Grass', ['Fire'], typeChart).modifier).toBe(-1);
+    // Grass vs Bulbasaur (Grass/Poison) -> both resist Grass -> -2
+    expect(
+      getTypeEffectiveness('Grass', ['Grass', 'Poison'], typeChart).modifier,
+    ).toBe(-2);
+    // Fire vs Bulbasaur (Grass/Poison) -> Grass weak (+1), Poison neutral (0) -> +1
+    expect(
+      getTypeEffectiveness('Fire', ['Grass', 'Poison'], typeChart).modifier,
+    ).toBe(1);
+    // Ground vs Pidgey (Normal/Flying) -> Flying immune to Ground
+    expect(
+      getTypeEffectiveness('Ground', ['Normal', 'Flying'], typeChart).immune,
+    ).toBe(true);
+    // Electric vs Pikachu with Lightning Rod -> immune
+    expect(
+      getTypeEffectiveness('Electric', ['Electric'], typeChart, 'lightning-rod')
+        .immune,
+    ).toBe(true);
+  });
+
+  it('calculates Pain Penalization accurately (ITA p. 66: -3 at 1 HP) and supports Will Point mitigation', () => {
+    expect(getPainPenalization(7, 7).penalty).toBe(0);
+    expect(getPainPenalization(4, 7).penalty).toBe(0);
+    expect(getPainPenalization(3, 7).penalty).toBe(1); // floor(7/2) = 3
+    expect(getPainPenalization(1, 7).penalty).toBe(3); // ITA p. 66
+    expect(getPainPenalization(0, 7)).toEqual({
+      penalty: 0,
+      fainted: true,
+      labelIt: 'KO (Svenuto)',
+    });
+
+    const rattata = createPokemonFromSpecies(
+      speciesMap.rattata,
+      'rookie',
+      movesMap,
+    );
+    rattata.attributes.vitality = 2; // Max HP 5
+    rattata.currentHp = 1; // -3 Pain
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'rookie',
+      movesMap,
+    );
+
+    const acc1Pv = calculateAccuracyPool({
+      attacker: rattata,
+      attackerSpecies: speciesMap.rattata,
+      move: movesMap.tackle,
+      actionNumber: 1,
+      defenseMode: 'videogame',
+      ignoredPainSuccesses: 1,
+    });
+    expect(acc1Pv.painPenalty).toBe(2);
+
+    const dmg3Pv = calculateDamagePool(
+      {
+        attacker: rattata,
+        attackerSpecies: speciesMap.rattata,
+        defender: squirtle,
+        defenderSpecies: speciesMap.squirtle,
+        move: movesMap.tackle,
+        defenseMode: 'videogame',
+        ignoredPainSuccesses: 3,
+      },
+      typeChart,
+    );
+    expect(dmg3Pv.damagePainPenalty).toBe(0);
+  });
+
+  it('computes Accuracy pool, multiple action requirements, Low Accuracy, Pain, and Crits', () => {
+    const pikachu = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    pikachu.attributes.dexterity = 4;
+    pikachu.skills.channel = 2; // 6 dice pool for Thunder Shock
+
+    const acc1 = rollAccuracy(
+      {
+        attacker: pikachu,
+        attackerSpecies: speciesMap.pikachu,
+        move: movesMap['thunder-shock'],
+        actionNumber: 1,
+        defenseMode: 'videogame',
+      },
+      seqRng([6, 5, 4, 4, 1, 2]), // 4 successes vs req 1 => +3 over req => Crit!
+    );
+    expect(acc1.breakdown.dicePool).toBe(6);
+    expect(acc1.breakdown.requiredSuccesses).toBe(1);
+    expect(acc1.netSuccesses).toBe(4);
+    expect(acc1.hit).toBe(true);
+    expect(acc1.isCriticalHit).toBe(true);
+
+    // 3rd action requires 3 successes; Poison Powder has Low Accuracy 3
+    const bulbasaur = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    bulbasaur.socialAttributes.clever = 3;
+    bulbasaur.skills.nature = 2; // 5 dice
+    const accPoison = rollAccuracy(
+      {
+        attacker: bulbasaur,
+        attackerSpecies: speciesMap.bulbasaur,
+        move: movesMap['poison-powder'],
+        actionNumber: 1,
+        defenseMode: 'videogame',
+      },
+      seqRng([6, 5, 4, 2, 1]), // 3 raw - 3 lowAccuracy = 0 net < 1 -> miss
+    );
+    expect(accPoison.breakdown.lowAccuracyPenalty).toBe(3);
+    expect(accPoison.netSuccesses).toBe(0);
+    expect(accPoison.hit).toBe(false);
+
+    // High Critical move (Razor Leaf) needs only +2 above required
+    bulbasaur.attributes.dexterity = 3;
+    bulbasaur.skills.channel = 2;
+    const accHighCrit = rollAccuracy(
+      {
+        attacker: bulbasaur,
+        attackerSpecies: speciesMap.bulbasaur,
+        move: movesMap['razor-leaf'],
+        actionNumber: 1,
+        defenseMode: 'videogame',
+      },
+      seqRng([6, 5, 4, 1, 1]), // 3 successes vs req 1 (+2) -> Crit!
+    );
+    expect(accHighCrit.isCriticalHit).toBe(true);
+
+    // Keen Eye ignores negative accuracy modifiers
+    const pidgey = createPokemonFromSpecies(
+      speciesMap.pidgey,
+      'rookie',
+      movesMap,
+      { abilityId: 'keen-eye' },
+    );
+    const keenBreakdown = calculateAccuracyPool({
+      attacker: pidgey,
+      attackerSpecies: speciesMap.pidgey,
+      move: movesMap.tackle,
+      actionNumber: 1,
+      defenseMode: 'videogame',
+      attackerModifiers: { accuracy: -2 },
+    });
+    expect(keenBreakdown.accuracyDebuffPenalty).toBe(0);
+  });
+
+  it('enforces Damage formula: minimum 1 die, STAB, Crit, 0-success Super-Effective rule, and Resistance reduction to 0', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'rookie',
+      movesMap,
+    );
+    charmander.attributes.special = 2; // 2 Special + 2 Ember + 1 STAB = 5 base
+
+    const bulbasaur = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    bulbasaur.attributes.insight = 2; // Sp. Def = 2 => Pool = 5 - 2 = 3 d6
+
+    const dmgPool = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulbasaur,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(dmgPool.stab).toBe(1);
+    expect(dmgPool.finalDicePool).toBe(3);
+
+    // Rule p. 65: 0 successes deal 1 base damage WITHOUT Super Effective (+1) bonus
+    const zeroRoll = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulbasaur,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([1, 2, 3]), // 0 damage successes
+    );
+    expect(zeroRoll.rolledSuccesses).toBe(0);
+    expect(zeroRoll.typeModifierApplied).toBe(0);
+    expect(zeroRoll.finalDamage).toBe(1);
+
+    // Rule p. 65: >= 1 success DOES apply Super Effective (+1)
+    const hitRoll = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulbasaur,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([5, 6, 1, 2]), // 2 dmg successes (+1 Super Effective = 3 dmg), chance die 2
+    );
+    expect(hitRoll.rolledSuccesses).toBe(2);
+    expect(hitRoll.typeModifierApplied).toBe(1);
+    expect(hitRoll.finalDamage).toBe(3);
+
+    // Resistance can reduce 1 base damage down to 0!
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'rookie',
+      movesMap,
+    );
+    const resistedZeroRoll = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: squirtle,
+        defenderSpecies: speciesMap.squirtle,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([1, 2, 3]),
+    );
+    expect(resistedZeroRoll.finalDamage).toBe(0);
+
+    // Minimum 1 die even if target defense exceeds base damage pool
+    squirtle.attributes.insight = 8;
+    const minPool = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: squirtle,
+        defenderSpecies: speciesMap.squirtle,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(minPool.finalDicePool).toBe(1);
+  });
+
+  it('activates Blaze/Overgrow/Torrent +2 dice and ignores pain at <= half HP', () => {
+    const bulbasaur = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+      { abilityId: 'overgrow' },
+    );
+    // Base HP 3 + Vit 2 = 5 HP; half floor(5/2) = 2 HP
+    bulbasaur.currentHp = 2;
+
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'rookie',
+      movesMap,
+    );
+
+    const acc = calculateAccuracyPool({
+      attacker: bulbasaur,
+      attackerSpecies: speciesMap.bulbasaur,
+      move: movesMap['vine-whip'],
+      actionNumber: 1,
+      defenseMode: 'videogame',
+    });
+    expect(acc.painPenalty).toBe(0);
+
+    const dmg = calculateDamagePool(
+      {
+        attacker: bulbasaur,
+        attackerSpecies: speciesMap.bulbasaur,
+        defender: squirtle,
+        defenderSpecies: speciesMap.squirtle,
+        move: movesMap['vine-whip'],
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(dmg.abilityBonus).toBe(2);
+    expect(dmg.damagePainPenalty).toBe(0);
+  });
+
+  it('resolves Evasion and Clash reactions accurately', () => {
+    const pidgey = createPokemonFromSpecies(
+      speciesMap.pidgey,
+      'rookie',
+      movesMap,
+    );
+    pidgey.attributes.dexterity = 3;
+    pidgey.skills.evasion = 2; // 5 dice
+
+    const squirtle = createPokemonFromSpecies(
+      speciesMap.squirtle,
+      'rookie',
+      movesMap,
+    );
+
+    const evade = resolveReaction(
+      'evasion',
+      pidgey,
+      speciesMap.pidgey,
+      speciesMap.squirtle,
+      3,
+      movesMap['water-gun'],
+      'videogame',
+      typeChart,
+      undefined,
+      seqRng([6, 5, 4, 1, 2]),
+    );
+    expect(evade.allowed).toBe(true);
+    expect(evade.succeeded).toBe(true);
+
+    // Aerial Ace cannot be Evaded
+    const evadeNeverMiss = resolveReaction(
+      'evasion',
+      pidgey,
+      speciesMap.pidgey,
+      speciesMap.pidgey,
+      2,
+      movesMap['aerial-ace'],
+      'videogame',
+      typeChart,
+    );
+    expect(evadeNeverMiss.allowed).toBe(false);
+
+    // Clash deals 1 +/- type effectiveness to both
+    squirtle.attributes.special = 3;
+    squirtle.skills.clash = 2;
+    const clash = resolveReaction(
+      'clash',
+      squirtle,
+      speciesMap.squirtle,
+      speciesMap.pikachu,
+      2,
+      movesMap['thunder-shock'],
+      'videogame',
+      typeChart,
+      { clashMove: movesMap['water-gun'] },
+      seqRng([6, 4, 1, 2, 1]), // 2 successes >= 2
+    );
+    expect(clash.succeeded).toBe(true);
+    // Water weak to Electric -> defender takes 2; Electric neutral to Water -> attacker takes 1
+    expect(clash.clashDamageToDefender).toBe(2);
+    expect(clash.clashDamageToAttacker).toBe(1);
+  });
+
+  it('handles Status Ailment immunities, upgrades, end-of-round damage, Paralysis, and Guts', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'rookie',
+      movesMap,
+    );
+    const burnBlocked = inflictStatus(charmander, speciesMap.charmander, 'burn1');
+    expect(burnBlocked.appliedId).toBeNull();
+
+    const rattata = createPokemonFromSpecies(
+      speciesMap.rattata,
+      'rookie',
+      movesMap,
+      { abilityId: 'guts' },
+    );
+    rattata.attributes.vitality = 2;
+    rattata.currentHp = 5;
+
+    const b1 = inflictStatus(rattata, speciesMap.rattata, 'burn1');
+    expect(b1.appliedId).toBe('burn1');
+    expect(b1.immediateDamage).toBe(1);
+    expect(b1.updatedPokemon.currentHp).toBe(4);
+
+    // Upgrade Burn1 -> Burn2
+    const b2 = inflictStatus(b1.updatedPokemon, speciesMap.rattata, 'burn1');
+    expect(b2.appliedId).toBe('burn2');
+    expect(b2.immediateDamage).toBe(2);
+
+    // Guts gives +2 Strength while affected by status ailment
+    const derived = calculateDerivedStats(
+      b2.updatedPokemon,
+      speciesMap.rattata,
+      'videogame',
+    );
+    expect(derived.clashPhysicalPool).toBe(rattata.attributes.strength + 2);
+
+    // Paralysis lowers Dexterity by 2 down to 0 (ITA p. 90); normal debuffs stop at 1 (ITA p. 79)
+    const para = inflictStatus(rattata, speciesMap.rattata, 'paralysis');
+    const paraDerived = calculateDerivedStats(
+      para.updatedPokemon,
+      speciesMap.rattata,
+      'videogame',
+    );
+    expect(paraDerived.effectiveDexterity).toBe(
+      Math.max(0, rattata.attributes.dexterity - 2),
+    );
+    expect(paraDerived.baseInitiative).toBe(0);
+
+    const normalDebuffDerived = calculateDerivedStats(
+      rattata,
+      speciesMap.rattata,
+      'videogame',
+      { dexterity: -3 },
+    );
+    expect(normalDebuffDerived.effectiveDexterity).toBe(1);
+
+    const fastRattata = {
+      ...para.updatedPokemon,
+      attributes: { ...para.updatedPokemon.attributes, dexterity: 3 },
+    };
+    const combinedDebuffPara = calculateDerivedStats(
+      fastRattata,
+      speciesMap.rattata,
+      'videogame',
+      { dexterity: -2 },
+    );
+    expect(combinedDebuffPara.effectiveDexterity).toBe(0);
+
+    // Badly Poisoned escalates by +1 each round
+    const p1 = inflictStatus(rattata, speciesMap.rattata, 'poison');
+    const p2 = inflictStatus(p1.updatedPokemon, speciesMap.rattata, 'poison');
+    expect(p2.appliedId).toBe('badlyPoisoned');
+    const round1 = processEndOfRoundStatuses(p2.updatedPokemon);
+    expect(round1.totalDamage).toBe(2); // 2 + 0
+    const round2 = processEndOfRoundStatuses(round1.updatedPokemon);
+    expect(round2.totalDamage).toBe(3); // 2 + 1
+
+    // Burn recovery accumulates across rolls (Dex 2 + Athletic 0 = 2 d6 per turn; target 4)
+    const rec1 = rollStatusRecovery(
+      b1.updatedPokemon,
+      'burn1',
+      seqRng([6, 6]), // +2 successes (2/4)
+    );
+    expect(rec1.cured).toBe(false);
+    const rec2 = rollStatusRecovery(
+      rec1.updatedPokemon,
+      'burn1',
+      seqRng([6, 6]), // +2 successes (4/4 -> cured!)
+    );
+    expect(rec2.cured).toBe(true);
+    expect(rec2.updatedPokemon.statuses).toHaveLength(0);
+
+    // Apply damage clamps at 0
+    const ko = applyDamageToPokemon(rattata, speciesMap.rattata, 99, 'videogame');
+    expect(ko.updatedPokemon.currentHp).toBe(0);
+    expect(ko.fainted).toBe(true);
+  });
+
+  it('enforces non-stacking Move buffs/debuffs (Corebook ITA pp. 78-79 Shellder example)', () => {
+    // Shellder uses Ritirata (+1 Defense) twice -> stays +1
+    const r1 = applyNonStackingStatChange(undefined, 'defense', 1);
+    expect(r1.changed).toBe(true);
+    expect(r1.netValue).toBe(1);
+
+    const r2 = applyNonStackingStatChange(r1.next, 'defense', 1);
+    expect(r2.changed).toBe(false);
+    expect(r2.netValue).toBe(1);
+
+    // Next turn uses Ferroscudo (+2 Defense) -> replaces +1 with +2
+    const r3 = applyNonStackingStatChange(r2.next, 'defense', 2);
+    expect(r3.changed).toBe(true);
+    expect(r3.buff).toBe(2);
+    expect(r3.netValue).toBe(2);
+
+    // Opponent uses Fulmisguardo (-1 Defense) -> +2 and -1 combine to net +1
+    const r4 = applyNonStackingStatChange(r3.next, 'defense', -1);
+    expect(r4.changed).toBe(true);
+    expect(r4.buff).toBe(2);
+    expect(r4.debuff).toBe(1);
+    expect(r4.netValue).toBe(1);
+
+    // Repeating Fulmisguardo (-1 Defense) does not stack
+    const r5 = applyNonStackingStatChange(r4.next, 'defense', -1);
+    expect(r5.changed).toBe(false);
+    expect(r5.netValue).toBe(1);
+
+    // Stronger debuff (-2 Defense) updates debuff channel to 2 -> net 0
+    const r6 = applyNonStackingStatChange(r5.next, 'defense', -2);
+    expect(r6.changed).toBe(true);
+    expect(r6.buff).toBe(2);
+    expect(r6.debuff).toBe(2);
+    expect(r6.netValue).toBe(0);
+  });
+});
+
+describe('Capture Engine (capture.ts)', () => {
+  it('calculates exact required successes, HP/status bonuses, and fainted penalty', () => {
+    const pidgey = createPokemonFromSpecies(
+      speciesMap.pidgey,
+      'standard',
+      movesMap,
+      { isWild: true },
+    );
+    // Pidgey Base 3 + Vit 1 = 4 HP. Half = 2 HP
+    pidgey.currentHp = 2;
+    pidgey.statuses = [
+      { id: 'paralysis', roundsElapsed: 0, treatmentSuccesses: 0 },
+    ];
+
+    const params = calculateCaptureParameters(
+      pidgey,
+      speciesMap.pidgey,
+      'poke-ball',
+    );
+    expect(params.requiredSuccesses).toBe(6);
+    expect(params.sealDice).toBe(4);
+    expect(params.hpBonus).toBe(1);
+    expect(params.statusBonus).toBe(1);
+    expect(params.bonusSuccesses).toBe(2);
+
+    // At 1 HP => +2 bonus
+    pidgey.currentHp = 1;
+    const atOneHp = calculateCaptureParameters(
+      pidgey,
+      speciesMap.pidgey,
+      'great-ball',
+    );
+    expect(atOneHp.hpBonus).toBe(2);
+    expect(atOneHp.bonusSuccesses).toBe(3);
+    expect(atOneHp.sealDice).toBe(6);
+
+    // Fainted (0 HP) => loses ALL bonuses and sets Happiness/Loyalty to 0 on catch
+    pidgey.currentHp = 0;
+    const faintedAttempt = attemptCapture(
+      pidgey,
+      speciesMap.pidgey,
+      'ultra-ball',
+      {},
+      seqRng([6, 6, 6, 6, 6, 6, 1, 1]),
+    );
+    expect(faintedAttempt.parameters.bonusSuccesses).toBe(0);
+    expect(faintedAttempt.outcome).toBe('caught');
+    expect(faintedAttempt.caughtPokemon?.happiness).toBe(0);
+    expect(faintedAttempt.caughtPokemon?.loyalty).toBe(0);
+  });
+
+  it('handles caught, escaped, and critical_failure outcomes plus special balls', () => {
+    const rattata = createPokemonFromSpecies(
+      speciesMap.rattata,
+      'standard',
+      movesMap,
+      { isWild: true },
+    );
+    // Required = 6; roll 1 success -> 1 <= 6 - 3 -> critical_failure (ball destroyed)
+    const critFail = attemptCapture(
+      rattata,
+      speciesMap.rattata,
+      'poke-ball',
+      {},
+      seqRng([6, 1, 1, 1]),
+    );
+    expect(critFail.outcome).toBe('critical_failure');
+    expect(critFail.ballDestroyed).toBe(true);
+
+    // Roll 4 successes -> 4 > 3 -> escaped (ball recoverable)
+    const escaped = attemptCapture(
+      rattata,
+      speciesMap.rattata,
+      'poke-ball',
+      {},
+      seqRng([6, 5, 4, 4]),
+    );
+    expect(escaped.outcome).toBe('escaped');
+    expect(escaped.ballDestroyed).toBe(false);
+
+    // Luxury ball adds +1 initial Happiness on normal catch (2 + 1 = 3)
+    const lux = attemptCapture(
+      rattata,
+      speciesMap.rattata,
+      'luxury-ball',
+      {},
+      seqRng([6, 6, 6, 6]),
+    );
+    rattata.rank = 'rookie'; // req 4
+    const luxCatch = attemptCapture(
+      rattata,
+      speciesMap.rattata,
+      'luxury-ball',
+      {},
+      seqRng([6, 6, 6, 6]),
+    );
+    expect(lux.outcome).toBe('escaped');
+    expect(luxCatch.outcome).toBe('caught');
+    expect(luxCatch.caughtPokemon?.happiness).toBe(3);
+    expect(luxCatch.caughtPokemon?.loyalty).toBe(1);
+
+    // Quick ball decays by 2 dice each round
+    expect(
+      calculateCaptureParameters(rattata, speciesMap.rattata, 'quick-ball', {
+        round: 1,
+      }).sealDice,
+    ).toBe(9);
+    expect(
+      calculateCaptureParameters(rattata, speciesMap.rattata, 'quick-ball', {
+        round: 3,
+      }).sealDice,
+    ).toBe(5);
+  });
+});
+
+describe('Leveling & Wild Generator (leveling.ts)', () => {
+  it('matches official Pokérole 3.0 cumulative Rank budgets and Master/Champion bonuses', () => {
+    expect(RANK_CONFIGS.starter.skillPoints).toBe(5);
+    expect(RANK_CONFIGS.rookie.attributePoints).toBe(2);
+    expect(RANK_CONFIGS.rookie.skillPoints).toBe(10);
+    expect(RANK_CONFIGS.standard.attributePoints).toBe(4);
+    expect(RANK_CONFIGS.advanced.skillPoints).toBe(17);
+    expect(RANK_CONFIGS.expert.attributePoints).toBe(8);
+    expect(RANK_CONFIGS.ace.attributePoints).toBe(10);
+    expect(RANK_CONFIGS.master.flatStatBonus).toBe(3);
+    expect(RANK_CONFIGS.master.skillRollBonusDice).toBe(2);
+    expect(RANK_CONFIGS.champion.attributeLimitBonus).toBe(2);
+  });
+
+  it('exposes the exact 25 official Italian Natures from ITA Corebook pp. 46-49', () => {
+    expect(POKEROLE_NATURES_IT).toHaveLength(25);
+    expect(new Set(POKEROLE_NATURES_IT).size).toBe(25);
+    expect(POKEROLE_NATURES_IT).not.toContain('Flebile');
+    expect(POKEROLE_NATURES_IT).toContain('Ardente');
+    expect(POKEROLE_NATURES_IT).toContain('Seria');
+  });
+
+  it('unlocks points, increases HP/Will on Master, and reveals new moves on Rank Up', () => {
+    const starterBulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'starter',
+      movesMap,
+    );
+    const toRookie = rankUpPokemon(
+      starterBulba,
+      speciesMap.bulbasaur,
+      'videogame',
+    );
+    expect(toRookie.newRank).toBe('rookie');
+    expect(toRookie.gainedAttributePoints).toBe(2);
+    expect(toRookie.gainedSocialPoints).toBe(2);
+    expect(toRookie.gainedSkillPoints).toBe(5);
+    expect(toRookie.newlyUnlockedMoveIds).toContain('vine-whip');
+
+    // Ace -> Master grants +3 Max HP & +3 Max Will
+    const aceBulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'ace',
+      movesMap,
+    );
+    const aceStats = calculateDerivedStats(
+      aceBulba,
+      speciesMap.bulbasaur,
+      'videogame',
+    );
+    const toMaster = rankUpPokemon(aceBulba, speciesMap.bulbasaur, 'videogame');
+    expect(toMaster.newRank).toBe('master');
+    expect(toMaster.newMaxHp).toBe(aceStats.maxHp + 3);
+    expect(toMaster.newMaxWill).toBe(aceStats.maxWill + 3);
+  });
+
+  it('generates valid wild Pokémon for all species and ranks within species & skill caps', () => {
+    for (const sp of pokedex) {
+      for (const rank of RANK_ORDER) {
+        const wild = generateWildPokemon(sp, rank, movesMap, {
+          archetype: 'balanced',
+        });
+        const spent = getSpentPoints(wild, sp);
+        expect(spent.attributePointsRemaining).toBeGreaterThanOrEqual(0);
+        expect(spent.socialPointsRemaining).toBe(0);
+        expect(spent.skillPointsRemaining).toBe(0);
+        for (const skVal of Object.values(wild.skills)) {
+          expect(skVal ?? 0).toBeLessThanOrEqual(spent.skillLimit);
+        }
+        expect(wild.knownMoveIds.length).toBeLessThanOrEqual(
+          wild.attributes.insight + 3,
+        );
+        const learnable = getLearnableMovesForRank(sp, rank);
+        for (const mId of wild.knownMoveIds) {
+          expect(learnable).toContain(mId);
+        }
+      }
+    }
+  });
+});

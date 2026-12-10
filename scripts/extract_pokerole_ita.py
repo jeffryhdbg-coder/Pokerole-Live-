@@ -1,0 +1,1884 @@
+#!/usr/bin/env python3
+"""
+Extract complete Abilities, Moves, and Pokédex entries from the official
+Italian Pokérole 3.0 Corebook PDF into public/data/*.json, preserving MVP
+canonical IDs and validating 100% cross-file referential integrity.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import unicodedata
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "public" / "data"
+PDF_CANDIDATES = [
+    Path(os.environ.get("POKEROLE_PDF", "")) if os.environ.get("POKEROLE_PDF") else None,
+    Path("/tmp/ITA_pinned.pdf"),
+    Path("/tmp/ITA_Pokerole_Corebook_v3.pdf"),
+]
+
+# ---------------------------------------------------------------------------
+# Canonical Mappings (Italian Corebook 3.0 -> App Schema)
+# ---------------------------------------------------------------------------
+
+TYPE_IT_TO_EN: dict[str, str] = {
+    "normale": "Normal",
+    "neutrale": "Normal",
+    "coleottero": "Bug",
+    "buio": "Dark",
+    "drago": "Dragon",
+    "elettro": "Electric",
+    "folletto": "Fairy",
+    "lotta": "Fight",
+    "fuoco": "Fire",
+    "volante": "Flying",
+    "spettro": "Ghost",
+    "erba": "Grass",
+    "terra": "Ground",
+    "ghiaccio": "Ice",
+    "veleno": "Poison",
+    "psico": "Psychic",
+    "roccia": "Rock",
+    "acciaio": "Steel",
+    "acqua": "Water",
+    # Occasional untranslated English tokens in PDF
+    "normal": "Normal",
+    "bug": "Bug",
+    "dark": "Dark",
+    "dragon": "Dragon",
+    "electric": "Electric",
+    "fairy": "Fairy",
+    "fight": "Fight",
+    "fighting": "Fight",
+    "fire": "Fire",
+    "flying": "Flying",
+    "ghost": "Ghost",
+    "grass": "Grass",
+    "ground": "Ground",
+    "ice": "Ice",
+    "poison": "Poison",
+    "psychic": "Psychic",
+    "rock": "Rock",
+    "steel": "Steel",
+    "water": "Water",
+    # Spanish / typo bleed in a few Pokédex learnset rows
+    "agua": "Water",
+    "folleto": "Fairy",
+}
+
+RANK_IT_TO_ID: dict[str, str] = {
+    "iniziale": "starter",
+    "starter": "starter",
+    "principiante": "rookie",
+    "rookie": "rookie",
+    "standard": "standard",
+    "avanzato": "advanced",
+    "advanced": "advanced",
+    "esperto": "expert",
+    "expert": "expert",
+    "asso": "ace",
+    "ace": "ace",
+    "maestro": "master",
+    "master": "master",
+    "campione": "champion",
+    "champion": "champion",
+}
+
+ATTR_MAP: dict[str, str] = {
+    "forza": "strength",
+    "strength": "strength",
+    "str": "strength",
+    "destrezza": "dexterity",
+    "dexterity": "dexterity",
+    "dex": "dexterity",
+    "vitalita": "vitality",
+    "vitality": "vitality",
+    "vit": "vitality",
+    "speciale": "special",
+    "special": "special",
+    "spe": "special",
+    "percezione": "insight",
+    "insight": "insight",
+    "per": "insight",
+    "ins": "insight",
+    "grinta": "tough",
+    "tough": "tough",
+    "classe": "cool",
+    "cool": "cool",
+    "bellezza": "beauty",
+    "beauty": "beauty",
+    "grazia": "cute",
+    "cute": "cute",
+    "acume": "clever",
+    "clever": "clever",
+    "volonta": "will",
+    "punti volonta": "will",
+    "will": "will",
+}
+
+SKILL_MAP: dict[str, str] = {
+    "rissa": "brawl",
+    "brawl": "brawl",
+    "incanalare": "channel",
+    "channel": "channel",
+    "contrasto": "clash",
+    "clash": "clash",
+    "evasione": "evasion",
+    "evasion": "evasion",
+    "allerta": "alert",
+    "alert": "alert",
+    "atletica": "athletic",
+    "athletic": "athletic",
+    "athletics": "athletic",
+    "natura": "nature",
+    "nature": "nature",
+    "furtivita": "stealth",
+    "stealth": "stealth",
+    "fascino": "charm",
+    "charm": "charm",
+    "etichetta": "etiquette",
+    "etiquette": "etiquette",
+    "intimidire": "intimidate",
+    "intimidate": "intimidate",
+    "intimidazione": "intimidate",
+    "esibire": "perform",
+    "esibizione": "perform",
+    "perform": "perform",
+    "lancio": "throw",
+    "throw": "throw",
+    "medicina": "medicine",
+    "medicine": "medicine",
+    "scienza": "science",
+    "science": "science",
+    "storia": "lore",
+    "conoscenze": "lore",
+    "lore": "lore",
+    "artigianato": "crafts",
+    "crafts": "crafts",
+    "empatia": "empathy",
+    "empathy": "empathy",
+}
+
+STAT_MOD_MAP: dict[str, str] = {
+    "forza": "strength",
+    "strength": "strength",
+    "destrezza": "dexterity",
+    "dexterity": "dexterity",
+    "speciale": "special",
+    "special": "special",
+    "difesa": "defense",
+    "defense": "defense",
+    "dif. sp": "spDefense",
+    "difesa speciale": "spDefense",
+    "dif sp": "spDefense",
+    "dif.sp": "spDefense",
+    "sp. defense": "spDefense",
+    "sp defense": "spDefense",
+    "precisione": "accuracy",
+    "accuracy": "accuracy",
+}
+
+# Preserve exact Phase 1 MVP IDs and English names for backward compatibility
+MVP_MOVES: dict[str, tuple[str, str]] = {
+    "azione": ("tackle", "Tackle"),
+    "ruggito": ("growl", "Growl"),
+    "graffio": ("scratch", "Scratch"),
+    "colpocoda": ("tail-whip", "Tail Whip"),
+    "attacco rapido": ("quick-attack", "Quick Attack"),
+    "turbosabbia": ("sand-attack", "Sand Attack"),
+    "crescita": ("growth", "Growth"),
+    "frustata": ("vine-whip", "Vine Whip"),
+    "parassiseme": ("leech-seed", "Leech Seed"),
+    "velenpolvere": ("poison-powder", "Poison Powder"),
+    "foglielama": ("razor-leaf", "Razor Leaf"),
+    "sonnifero": ("sleep-powder", "Sleep Powder"),
+    "sintesi": ("synthesis", "Synthesis"),
+    "braciere": ("ember", "Ember"),
+    "muro di fumo": ("smokescreen", "Smokescreen"),
+    "rogodenti": ("fire-fang", "Fire Fang"),
+    "morso": ("bite", "Bite"),
+    "lanciafiamme": ("flamethrower", "Flamethrower"),
+    "lacerazione": ("slash", "Slash"),
+    "pistolacqua": ("water-gun", "Water Gun"),
+    "ritirata": ("withdraw", "Withdraw"),
+    "bolle": ("bubble", "Bubble"),
+    "protezione": ("protect", "Protect"),
+    "idropulsar": ("water-pulse", "Water Pulse"),
+    "raffica": ("gust", "Gust"),
+    "attacco d'ala": ("wing-attack", "Wing Attack"),
+    "aeroassalto": ("aerial-ace", "Aerial Ace"),
+    "eterelama": ("air-slash", "Air Slash"),
+    "trespolo": ("roost", "Roost"),
+    "focalenergia": ("focus-energy", "Focus Energy"),
+    "iperzanna": ("hyper-fang", "Hyper Fang"),
+    "sgranocchio": ("crunch", "Crunch"),
+    "tuonoshock": ("thunder-shock", "Thunder Shock"),
+    "tuononda": ("thunder-wave", "Thunder Wave"),
+    "scintilla": ("spark", "Spark"),
+    "fulmine": ("thunderbolt", "Thunderbolt"),
+}
+
+MVP_ABILITIES: dict[str, tuple[str, str]] = {
+    "erbaiuto": ("overgrow", "Overgrow"),
+    "clorofilla": ("chlorophyll", "Chlorophyll"),
+    "aiutofuoco": ("blaze", "Blaze"),
+    "solarpotere": ("solar-power", "Solar Power"),
+    "acquaiuto": ("torrent", "Torrent"),
+    "copripioggia": ("rain-dish", "Rain Dish"),
+    "sguardofermo": ("keen-eye", "Keen Eye"),
+    "intricopiedi": ("tangled-feet", "Tangled Feet"),
+    "fugafacile": ("run-away", "Run Away"),
+    "dentistretti": ("guts", "Guts"),
+    "statico": ("static", "Static"),
+    "parafulmine": ("lightning-rod", "Lightning Rod"),
+}
+
+# Explicit aliases for known PDF typos / untranslated learnset / ability strings
+MOVE_NAME_ALIASES: dict[str, str] = {
+    "drago claw": "dragartigli",
+    "vasterngia": "vastenergia",
+    "attacco d’ala": "attacco d'ala",
+    "colpo d’ancora": "colpo d'ancora",
+    "palla ombra": "pallaombra",
+    "pallaombra": "pallaombra",
+    "turbofuoco": "turbofuoco",
+    "fiammapatto": "fiammapatto",
+    "erbapatto": "erbapatto",
+    "acquapatto": "acquapatto",
+    "triple axel": "triplo axel",
+    "double hit": "doppiosmash",
+    "stomp": "pestone",
+    "crush claw": "tritartigli",
+    "razor wind": "ventagliente",
+    "sonic boom": "sonicboom",
+    "rage": "ira",
+    "bide": "pazienza",
+    "skull bash": "capocciata",
+    "constrict": "limitazione",
+    "comet punch": "cometapugno",
+    "karate chop": "colpokarate",
+    "doubleslap": "doppiasberla",
+    "submission": "sottomissione",
+    "rolling kick": "calciorullo",
+    "jump kick": "calciosalto",
+    "high jump kick": "calcinvolo",
+    "dragon rage": "ira di drago",
+    "meditate": "meditazione",
+    "barrier": "barriera",
+    "sharpen": "affilata",
+    "conversion 2": "conversione 2",
+    "sketch": "schizzo",
+    "spider web": "ragnatela",
+    "mind reader": "leggimente",
+    "nightmare": "incubo",
+    "foresight": "preveggenza",
+    "odor sleuth": "segugio",
+    "miracle eye": "miracolvista",
+    "trump card": "asso",
+    "wring out": "strizzata",
+    "punishment": "punizione",
+    "lucky chant": "fortuncanto",
+    "me first": "precedenza",
+    "natural gift": "dononaturale",
+    "magnet bomb": "bombagnete",
+    "heart stamp": "cuorestampo",
+    "steamroller": "rulloduro",
+    "Synchronoise": "sincrumore",
+    "synchronoise": "sincrumore",
+    "rototiller": "aracampo",
+    "ion deluge": "pioggiaplasma",
+    "spotlight": "riflettore",
+    "hidden power": "introforza",
+    "return": "ritorno",
+    "frustration": "frustrazione",
+    "pursuit": "inseguimento",
+    "heal bell": "rintoccasana",
+    "refresh": "rinfrescata",
+    "assist": "assistente",
+    "snatch": "scippo",
+    "camouflage": "camuffamento",
+    "signal beam": "segnoraggio",
+    "wake up slap": "svegliopacca",
+    "wake-up slap": "svegliopacca",
+    "feint attack": "finta",
+    "smelling salts": "maniereforti",
+    "silver wind": "ventargenteo",
+    "mud sport": "fangata",
+    "water sport": "docciascudo",
+    "psycho boost": "psicoslancio",
+    "heal block": "anticura",
+    "embargo": "embargo",
+    "captivate": "incanto",
+    "chatter": "schiamazzo",
+    "flame burst": "pirolancio",
+    "bestow": "cediregalo",
+    "ally switch": "cambiaposto",
+    "quash": "spintone",
+    "hold hands": "manonellamano",
+    "celebrate": "auguri",
+    "happy hour": "cuccagna",
+    "ion-deluge": "pioggiaplasma",
+    "stridor": "stridio",
+    "double team": "doppioteam",
+    "sand attack": "turbosabbia",
+    "quick attack": "attacco rapido",
+    "tail whip": "colpocoda",
+    "thunder wave": "tuononda",
+    "thunder shock": "tuonoshock",
+    "vine whip": "frustata",
+    "leech seed": "parassiseme",
+    "poison powder": "velenpolvere",
+    "sleep powder": "sonnifero",
+    "razor leaf": "foglielama",
+    "wing attack": "attacco d'ala",
+    "aerial ace": "aeroassalto",
+    "air slash": "eterelama",
+    "hyper fang": "iperzanna",
+    "focus energy": "focalenergia",
+    "water gun": "pistolacqua",
+    "water pulse": "idropulsar",
+    "acidoobomba": "acidobomba",
+    "boomburst": "ondaboato",
+    "meteor beam": "raggiometeora",
+    "grudge": "rancore",
+    "facade": "facciata",
+    "tickle": "solletico",
+    "movimiento sismico": "movimento sismico",
+    "retraccion": "ritirata",
+    "charge": "sottocarica",
+    "goccia vitalet": "goccia vitale",
+    "ferrorullo ic": "ferrorullo",
+    "mazzuolegno r": "mazzuolegno",
+    "camuffamento w": "camuffamento",
+    "rimonta c": "rimonta",
+    "franna": "frana",
+    "circle throw": "ribaltiro",
+    "brutal swing": "vorticolpo",
+    "octolock": "tentacolock",
+    "topsy-turvy": "sottosopra",
+    "teatime": "ora del te",
+    "decorate": "decorazione",
+    "doodle": "ricalco",
+}
+
+ABILITY_NAME_ALIASES: dict[str, str] = {
+    "sguardofermo": "sguardofermo",
+    "intricopiedi": "intricopiedi",
+    "fugafacile": "fugafacile",
+    "dentistretti": "dentistretti",
+    "parafulmine": "parafulmine",
+    "solarpotere": "solarpotere",
+    "copripioggia": "copripioggia",
+    "erbaiuto": "erbaiuto",
+    "aiutofuoco": "aiutofuoco",
+    "acquaiuto": "acquaiuto",
+    "clorofilla": "clorofilla",
+    "statico": "statico",
+    "sand force": "silicoforza",
+    "aerilate": "pellecielo",
+    "victory star": "vittorstella",
+    "elettro surge": "elettrogenesi",
+    "electric surge": "elettrogenesi",
+}
+
+EXTRA_ABILITIES: list[dict[str, Any]] = [
+    {
+        "id": "aura-guard",
+        "name": "Aura Guard",
+        "nameIt": "Aura Guard",
+        "descriptionIt": "Abilità speciale di Mega-Lucario Z: padroneggia l'aura per schermarsi e occultare la propria presenza in lotta.",
+        "effectIt": "Abilità esclusiva riportata sulla scheda Pokédex di Mega-Lucario Z (pag. 277).",
+    }
+]
+
+ALL_ATTRIBUTES_CANONICAL = [
+    "strength",
+    "dexterity",
+    "vitality",
+    "special",
+    "insight",
+    "tough",
+    "cool",
+    "beauty",
+    "cute",
+    "clever",
+    "will",
+]
+
+ALL_SKILLS_CANONICAL = sorted(set(SKILL_MAP.values()))
+
+
+def norm_key(text: str) -> str:
+    """Normalize Italian string for case/accent/apostrophe-insensitive matching."""
+    s = unicodedata.normalize("NFKC", text or "")
+    s = s.replace("’", "'").replace("‘", "'").replace("`", "'")
+    s = s.replace("–", "-").replace("—", "-")
+    s = re.sub(r"\s+:", ":", s)
+    s = " ".join(s.split()).strip().lower()
+    return s
+
+
+def strip_accents_lower(text: str) -> str:
+    s = norm_key(text)
+    nfkd = unicodedata.normalize("NFKD", s)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def slugify(text: str) -> str:
+    s = strip_accents_lower(text)
+    s = s.replace("'", "")
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s or "item"
+
+
+def clean_text(text: str) -> str:
+    s = unicodedata.normalize("NFKC", text or "")
+    s = s.replace("’", "'").replace("‘", "'").replace("\u00a0", " ")
+    s = re.sub(r"\s+:", ":", s)
+    # Fix soft line-break hyphenation from PDF extraction
+    s = re.sub(r"(?<=[a-zàèéìòù])-\s+(?=[a-zàèéìòù])", "", s, flags=re.IGNORECASE)
+    s = " ".join(s.split()).strip()
+    return s
+
+
+def join_spans(spans: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    prev_end: float | None = None
+    for s in spans:
+        txt = s["text"]
+        if not txt.strip():
+            if parts and not parts[-1].endswith(" "):
+                parts.append(" ")
+            prev_end = s["bbox"][2]
+            continue
+        x0, _, x1, _ = s["bbox"]
+        if (
+            prev_end is not None
+            and (x0 - prev_end) > 1.2
+            and not (parts and parts[-1].endswith((" ", "\t", "\n")))
+            and not txt.startswith((" ", ":", ",", ".", ";"))
+        ):
+            parts.append(" ")
+        parts.append(txt)
+        prev_end = x1
+    return clean_text("".join(parts))
+
+
+def find_pdf_path() -> Path:
+    for cand in PDF_CANDIDATES:
+        if cand and cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "ITA_Pokerole Corebook v3.pdf not found. Set POKEROLE_PDF or download to /tmp/ITA_pinned.pdf."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. ABILITYDEX EXTRACTION (pp. 552 - 596)
+# ---------------------------------------------------------------------------
+
+def extract_abilities(doc: pymupdf.Document) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    abilities: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    norm_to_ability: dict[str, dict[str, Any]] = {}
+
+    for pno in range(552, 597):
+        page = doc[pno - 1]
+        td = page.get_text("dict")
+
+        title_items: list[tuple[float, str]] = []
+        span_lines: list[tuple[float, str, float, str]] = []  # (y0, text, sz, font)
+
+        for block in td["blocks"]:
+            if block["type"] != 0:
+                continue
+            for line in block["lines"]:
+                # Filter spans cleanly by span x0 < 410 so right-side icon captions never leak
+                left_spans = [
+                    s for s in line["spans"]
+                    if s["text"].strip() and s["bbox"][0] < 410
+                ]
+                if not left_spans:
+                    continue
+                txt = join_spans(left_spans)
+                if not txt:
+                    continue
+                max_sz = max(s["size"] for s in left_spans)
+                x0 = min(s["bbox"][0] for s in left_spans)
+                y0 = line["bbox"][1]
+                font = left_spans[0]["font"]
+
+                if txt.isdigit() or txt in ("Abilità", "Pokémon", "Abilità Pokémon"):
+                    continue
+                if y0 < 55 and max_sz <= 16:
+                    continue
+
+                if max_sz >= 17.5 and x0 < 380 and y0 > 55:
+                    title_items.append((y0, txt))
+                else:
+                    span_lines.append((y0, txt, max_sz, font))
+
+        title_items.sort(key=lambda t: t[0])
+        span_lines.sort(key=lambda l: l[0])
+
+        for idx, (ty, name_it) in enumerate(title_items):
+            next_ty = title_items[idx + 1][0] if idx + 1 < len(title_items) else 975.0
+            body_lines = [
+                l for l in span_lines
+                if (ty + 14.0) <= l[0] < (next_ty - 6.0)
+            ]
+
+            # Group lines into paragraphs separated by vertical gap > 18pt or clear gap > 16pt
+            paragraphs: list[list[str]] = []
+            prev_y: float | None = None
+            for ly, ltxt, lsz, _ in body_lines:
+                if prev_y is None or (ly - prev_y) > 18.0:
+                    paragraphs.append([ltxt])
+                else:
+                    paragraphs[-1].append(ltxt)
+                prev_y = ly
+
+            para_texts = [clean_text(" ".join(p)) for p in paragraphs if clean_text(" ".join(p))]
+            if len(para_texts) >= 2:
+                desc_it = para_texts[0]
+                eff_it = " ".join(para_texts[1:])
+            elif len(para_texts) == 1:
+                # Some short abilities only have mechanical text (or combined); split on sentence if helpful
+                desc_it = para_texts[0]
+                eff_it = para_texts[0]
+            else:
+                desc_it = f"Abilità {name_it}."
+                eff_it = desc_it
+
+            key = norm_key(name_it)
+            if key in MVP_ABILITIES:
+                ab_id, ab_en = MVP_ABILITIES[key]
+            else:
+                base_slug = slugify(name_it)
+                ab_id = base_slug
+                n = 2
+                while ab_id in used_ids:
+                    ab_id = f"{base_slug}-{n}"
+                    n += 1
+                ab_en = name_it
+
+            used_ids.add(ab_id)
+            entry = {
+                "id": ab_id,
+                "name": ab_en,
+                "nameIt": name_it,
+                "descriptionIt": desc_it,
+                "effectIt": eff_it,
+            }
+            abilities.append(entry)
+            norm_to_ability[key] = entry
+            norm_to_ability[strip_accents_lower(name_it)] = entry
+            norm_to_ability[re.sub(r"[^a-z0-9]", "", strip_accents_lower(name_it))] = entry
+
+    for extra in EXTRA_ABILITIES:
+        if extra["id"] not in used_ids:
+            used_ids.add(extra["id"])
+            abilities.append(extra)
+            ek = norm_key(extra["nameIt"])
+            norm_to_ability[ek] = extra
+            norm_to_ability[strip_accents_lower(extra["nameIt"])] = extra
+            norm_to_ability[re.sub(r"[^a-z0-9]", "", strip_accents_lower(extra["nameIt"]))] = extra
+
+    abilities.sort(key=lambda a: strip_accents_lower(a["nameIt"]))
+    return abilities, norm_to_ability
+
+
+# ---------------------------------------------------------------------------
+# 2. MOVEDEX EXTRACTION (pp. 456 - 545)
+# ---------------------------------------------------------------------------
+
+def parse_attr_or_skill_tokens(raw: str, lookup: dict[str, str], default: list[str]) -> list[str]:
+    cleaned = clean_text(raw)
+    cleaned = cleaned.split(".")[0].split(",")[0].strip()
+    parts = re.split(r"[/|,]|\bo\b|\bor\b", cleaned, flags=re.IGNORECASE)
+    found: list[str] = []
+    for part in parts:
+        p = strip_accents_lower(part)
+        p = re.sub(r"[^a-z\s.]", " ", p).strip()
+        p = " ".join(p.split())
+        if not p:
+            continue
+        if p in lookup:
+            mapped = lookup[p]
+            if mapped not in found:
+                found.append(mapped)
+        else:
+            # Try token match inside phrase
+            for k, v in sorted(lookup.items(), key=lambda x: -len(x[0])):
+                if re.search(rf"\b{re.escape(k)}\b", p):
+                    if v not in found:
+                        found.append(v)
+                    break
+    return found if found else list(default)
+
+
+def parse_accuracy_field(acc_raw: str) -> tuple[list[str], list[str]]:
+    acc_str = clean_text(acc_raw)
+    if acc_str in ("-", "—", ""):
+        return ["dexterity"], ["brawl"]
+
+    # Typical format: "Attr1/Attr2 + Skill1/Skill2" or "Attr"
+    if "+" in acc_str:
+        left, right = acc_str.split("+", 1)
+        attrs = parse_attr_or_skill_tokens(left, ATTR_MAP, [])
+        skills = parse_attr_or_skill_tokens(right, SKILL_MAP, [])
+        if not attrs:
+            # Sometimes "Special + ..." or "Skill + Attr"
+            attrs = parse_attr_or_skill_tokens(acc_str, ATTR_MAP, ["dexterity"])
+        if not skills:
+            skills = parse_attr_or_skill_tokens(acc_str, SKILL_MAP, ["brawl"])
+        return attrs, skills
+
+    # Single token or unusual form
+    attrs = parse_attr_or_skill_tokens(acc_str, ATTR_MAP, [])
+    skills = parse_attr_or_skill_tokens(acc_str, SKILL_MAP, [])
+    return attrs or ["dexterity"], skills or ["alert"]
+
+
+def parse_damage_attributes(dmg_raw: str, category: str) -> list[str] | None:
+    if category != "Physical":
+        return None
+    left = clean_text(dmg_raw).split("+", 1)[0]
+    attrs = parse_attr_or_skill_tokens(left, ATTR_MAP, ["strength"])
+    valid_phys = [a for a in attrs if a in ("strength", "dexterity", "vitality", "special", "insight")]
+    return valid_phys or ["strength"]
+
+
+def extract_power_from_damage_pool(dmg_raw: str) -> int | None:
+    m = re.search(r"\+\s*(\d+)", dmg_raw or "")
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def parse_stat_change_phrase(phrase: str, target_hint: str | None = None) -> list[dict[str, Any]]:
+    """Parse Italian stat change sentence like 'Aumenta di 1 la Forza e la Difesa dell'Utilizzatore'."""
+    s = strip_accents_lower(phrase)
+    changes: list[dict[str, Any]] = []
+
+    is_up = bool(re.search(r"\b(aumenta|aumentano|incrementa)\b", s))
+    is_down = bool(re.search(r"\b(riduce|riducono|diminuisce|diminuiscono|abbassa|cala)\b", s))
+    if not (is_up or is_down):
+        return changes
+
+    sign = 1 if is_up and not is_down else -1
+    if is_up and is_down:
+        # Handle clause by clause if needed
+        sign = -1 if "riduce" in s[:30] else 1
+
+    m_num = re.search(r"(?:di|per)\s+(\d+)", s)
+    amt = int(m_num.group(1)) if m_num else 1
+    amt = max(1, min(3, amt))
+
+    if target_hint:
+        target = target_hint
+    elif re.search(r"utilizzatore|se stesso|propri[ao]|sua\b|suo\b", s):
+        target = "self"
+    elif re.search(r"bersagli|avversari|nemico|nemici|colpiti", s):
+        target = "foe"
+    else:
+        target = "self" if sign > 0 else "foe"
+
+    # Match ordered stat names (difesa speciale / dif. sp before difesa)
+    found_stats: list[str] = []
+    # Mask out "dif. sp." / "difesa speciale" before matching "difesa"
+    if re.search(r"dif(?:esa)?\.?\s*sp(?:eciale)?\.?", s):
+        found_stats.append("spDefense")
+        s_masked = re.sub(r"dif(?:esa)?\.?\s*sp(?:eciale)?\.?", " __MASK__ ", s)
+    else:
+        s_masked = s
+
+    if re.search(r"\bdifesa\b", s_masked):
+        found_stats.append("defense")
+    if re.search(r"\bforza\b", s_masked):
+        found_stats.append("strength")
+    if re.search(r"\bdestrezza\b", s_masked):
+        found_stats.append("dexterity")
+    if re.search(r"\bspeciale\b", s_masked):
+        found_stats.append("special")
+    if re.search(r"\bprecisione\b", s_masked) and not re.search(r"bassa precisione", s_masked):
+        found_stats.append("accuracy")
+
+    for st in found_stats:
+        changes.append({"target": target, "stat": st, "delta": sign * amt})
+    return changes
+
+
+def parse_status_from_text(clause: str) -> str | None:
+    s = strip_accents_lower(clause)
+    if re.search(r"tentenn", s):
+        return "flinch"
+    if re.search(r"bruciatur\w*\s*(?:di\s*)?3", s):
+        return "burn3"
+    if re.search(r"bruciatur\w*\s*(?:di\s*)?2", s):
+        return "burn2"
+    if re.search(r"bruciatur|scotta", s):
+        return "burn1"
+    if re.search(r"paraliz", s):
+        return "paralysis"
+    if re.search(r"intossic|avvelenament\w*\s*grav", s):
+        return "badlyPoisoned"
+    if re.search(r"avvelen", s):
+        return "poison"
+    if re.search(r"addorment|sonno", s):
+        return "sleep"
+    if re.search(r"confond|confus", s):
+        return "confusion"
+    if re.search(r"congel|gela", s):
+        return "frozen"
+    return None
+
+
+def parse_move_mechanics(
+    name_it: str,
+    move_type: str,
+    category: str,
+    effect_it: str,
+    icon_lines: list[tuple[float, str]],
+) -> dict[str, Any]:
+    eff_clean = clean_text(effect_it)
+    eff_low = strip_accents_lower(eff_clean)
+
+    mech: dict[str, Any] = {}
+
+    # Target parsing
+    if re.search(r"tutti i nemici|bersagli tutti i nemici", eff_low):
+        target = "allFoes"
+    elif re.search(r"bersaglia tutti gli alleati|tutti gli alleati", eff_low):
+        target = "allies"
+    elif re.search(r"mossa ad area|tutti in campo|l'intera arena", eff_low):
+        target = "area"
+    elif (
+        re.search(r"su se stesso|bersaglio se stesso|bersaglia l'utilizzatore", eff_low)
+        or "su sé" in eff_clean.lower()
+        or re.search(r"^cura\s", eff_low)
+    ):
+        target = "self"
+    elif re.search(r"bersaglia il campo|sul campo|meteo|lato dell'utilizzatore|lato dell'avversario|trappola", eff_low):
+        target = "battlefield"
+    elif re.search(r"un alleato|bersaglia un alleato", eff_low):
+        target = "ally"
+    else:
+        target = "single"
+    mech["target"] = target
+
+    # Low Accuracy (from text OR right-side icon zone "Precisione" followed by 1..5)
+    low_acc = 0
+    m_la = re.search(r"bassa precisione\s*(\d+)", eff_low)
+    if m_la:
+        low_acc = int(m_la.group(1))
+    else:
+        sorted_icons = sorted(icon_lines, key=lambda t: t[0])
+        for idx, (iy, itxt) in enumerate(sorted_icons):
+            if strip_accents_lower(itxt) == "precisione":
+                # Look for integer 1..5 in icon zone right below 'Precisione'
+                for ny, ntxt in sorted_icons[idx + 1:]:
+                    if 0 <= (ny - iy) <= 35:
+                        m_d = re.fullmatch(r"[-−]?(\d+)", ntxt.strip())
+                        if m_d:
+                            val = int(m_d.group(1))
+                            if 1 <= val <= 5:
+                                low_acc = val
+                                break
+                if low_acc:
+                    break
+    if low_acc > 0:
+        mech["lowAccuracy"] = low_acc
+
+    # Critical / Never Miss / Flags
+    if re.search(r"critico elevato|alto critico", eff_low):
+        mech["highCritical"] = True
+    if re.search(r"inevitabile|non sbaglia mai|infallibile", eff_low):
+        mech["neverMiss"] = True
+    if category == "Special" or re.search(r"a distanza", eff_low):
+        mech["isRanged"] = True
+    if re.search(r"tipo morso|\bmorso\b", eff_low) and name_it.lower() != "morso" or norm_key(name_it) in ("morso", "rogodenti", "fulmindenti", "gelodenti", "sgranocchio", "iperzanna", "velenodenti", "psicorzanna", "branchiomorso", "morsicatura"):
+        if re.search(r"tipo morso|mossa morso|\bmorso\.", eff_low) or norm_key(name_it) in ("morso", "rogodenti", "fulmindenti", "gelodenti", "sgranocchio", "iperzanna"):
+            mech["isBite"] = True
+    if re.search(r"tipo taglio|mossa taglio", eff_low):
+        mech["isCutter"] = True
+    if re.search(r"tipo sonor|mossa sonor", eff_low):
+        mech["isSound"] = True
+    if re.search(r"tipo polver|mossa polver", eff_low):
+        mech["isPowder"] = True
+    if re.search(r"tipo vento|mossa vento", eff_low):
+        mech["isWind"] = True
+    if re.search(r"danno letale|danni letali|\bletale\b", eff_low):
+        mech["isLethal"] = True
+
+    # Reactions & Shields
+    m_late = re.search(r"reazione tardiva\s*(\d+)", eff_low)
+    m_reac = re.search(r"reazione\s*(\d+)", eff_low)
+    if m_late:
+        mech["lateReaction"] = int(m_late.group(1))
+    elif m_reac:
+        mech["reaction"] = int(m_reac.group(1))
+
+    if re.search(r"mossa scudo|tipo scudo|\bscudo\b", eff_low):
+        mech["isShield"] = True
+        m_red = re.search(r"riduce\s+(?:i\s+danni\s+)?di\s*(\d+)", eff_low)
+        if m_red:
+            mech["shieldReduction"] = int(m_red.group(1))
+        elif re.search(r"mossa scudo", eff_low):
+            mech["shieldReduction"] = 3
+
+    # Healing & Will Point cost
+    if re.search(r"cura semplice", eff_low):
+        mech["healHp"] = 3
+    elif re.search(r"cura completa", eff_low):
+        mech["healHp"] = 5
+    elif re.search(r"cura minore", eff_low):
+        m_ch = re.search(r"cura(?:\s+solo)?\s+(\d+)\s+ps", eff_low)
+        mech["healHp"] = int(m_ch.group(1)) if m_ch else 1
+    else:
+        m_heal = re.search(r"recupera\s+(\d+)\s+ps|si cura di\s+(\d+)\s+ps", eff_low)
+        if m_heal and target == "self":
+            val = int(m_heal.group(1) or m_heal.group(2))
+            if val >= 2:
+                mech["healHp"] = val
+
+    if re.search(r"spend[ei]\s+1\s+punto volonta|costa\s+1\s+(?:punto volonta|pv)", eff_low):
+        mech["costsWillPoint"] = True
+
+    # Chance effects ("Tira N Dadi/Dado Opportunità per ...")
+    chance_effects: list[dict[str, Any]] = []
+    # Split sentences cleanly for chance vs unconditional parsing
+    sentences = [s.strip() for s in re.split(r"(?<=[.!;])\s+", eff_clean) if s.strip()]
+    unconditional_sentences: list[str] = []
+
+    for sent in sentences:
+        slow = strip_accents_lower(sent)
+        chance_matches = list(re.finditer(
+            r"(?:tira\s+)?(\d+)\s+dad[oi]\s+opportunita\b(?:\s+per|\s*:)?\s*([^.;]+)",
+            slow,
+        ))
+        if chance_matches:
+            for cm in chance_matches:
+                dice = int(cm.group(1))
+                clause = cm.group(2).strip()
+                st = parse_status_from_text(clause)
+                sc_list = parse_stat_change_phrase(clause)
+                desc_clause = clause[:1].upper() + clause[1:] if clause else sent
+                ce: dict[str, Any] = {
+                    "dice": dice,
+                    "descriptionIt": f"{dice} {'Dado' if dice == 1 else 'Dadi'} Opp.: {desc_clause}",
+                }
+                if st:
+                    ce["status"] = st
+                elif sc_list:
+                    ce["statChange"] = sc_list[0]
+                chance_effects.append(ce)
+        else:
+            unconditional_sentences.append(sent)
+
+    if chance_effects:
+        mech["chanceEffects"] = chance_effects
+
+    # Guaranteed status & unconditional stat changes (only for primary target moves)
+    stat_changes: list[dict[str, Any]] = []
+    guaranteed_status: str | None = None
+
+    for sent in unconditional_sentences:
+        slow = strip_accents_lower(sent)
+        if any(neg in slow for neg in ("non ", "se ", "ogni ", "quando ", "fino a ", "massimo")):
+            # Avoid misparsing conditional / explanatory clauses like "se il bersaglio..." unless it's guaranteed status
+            if not re.search(r"^(?:paralizza|addormenta|confonde|avvelena|intossica|infligge)", slow):
+                continue
+
+        # Guaranteed status check
+        if guaranteed_status is None:
+            m_g = re.search(
+                r"\b(infligge\s+(?:bruciatura(?:\s+di\s+\d+°?\s*grado)?|paralisi|avvelenamento|intossicazione|sonno|congelamento|confusione)|"
+                r"paralizza(?:\s+il\s+bersaglio)?|addormenta(?:\s+il\s+bersaglio)?|confonde(?:\s+il\s+bersaglio)?|avvelena(?:\s+il\s+bersaglio)?)\b",
+                slow,
+            )
+            if m_g and not re.search(r"non infligge|immune|cura", slow):
+                st = parse_status_from_text(m_g.group(0))
+                if st and st != "flinch":
+                    guaranteed_status = st
+
+        # Unconditional stat changes
+        if target in ("self", "single", "allFoes", "ally", "allies"):
+            for sc in parse_stat_change_phrase(sent):
+                # Avoid duplicates on same stat
+                if not any(x["stat"] == sc["stat"] and x["target"] == sc["target"] for x in stat_changes):
+                    stat_changes.append(sc)
+
+    if guaranteed_status:
+        mech["guaranteedStatus"] = guaranteed_status
+    if stat_changes:
+        mech["statChanges"] = stat_changes
+
+    return mech
+
+
+def extract_moves(doc: pymupdf.Document) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    moves: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    norm_to_move: dict[str, dict[str, Any]] = {}
+
+    row_bands = [
+        (74.0, 244.0),
+        (244.0, 412.0),
+        (412.0, 580.0),
+        (580.0, 748.0),
+        (748.0, 945.0),
+    ]
+    col_bounds = [
+        (10.0, 304.0),
+        (304.0, 598.0),
+    ]
+
+    def process_cell(cell_lines: list[tuple[float, float, float, str]], col_x0: float, y_min: float, page_type: str | None):
+        nonlocal moves, norm_to_move
+        ghost_exact = {
+            "Name",
+            "POWER",
+            "Move Description",
+            "Tipo:",
+            "Precisione: D",
+            "Effetto Aggiuntivo: None.",
+            "Effetto Aggiuntivo: Neutrale.",
+        }
+        move_desc_ys = [l[1] for l in cell_lines if clean_text(l[3]) == "Move Description"]
+        move_desc_y = min(move_desc_ys) if move_desc_ys else None
+        has_ghost = any(clean_text(l[3]) in ghost_exact for l in cell_lines)
+        has_real_dmg = any(
+            clean_text(l[3]).lower().startswith("riserva di danno:")
+            and clean_text(l[3]) != "Riserva di Danno: -"
+            for l in cell_lines
+        )
+        filtered_cell: list[tuple[float, float, float, str]] = []
+        seen_rd_dash = False
+        for l in cell_lines:
+            cl = clean_text(l[3])
+            if cl in ghost_exact:
+                continue
+            if cl == "Riserva di Danno: -":
+                if has_ghost and has_real_dmg:
+                    continue
+                if has_ghost and seen_rd_dash:
+                    continue
+                seen_rd_dash = True
+            filtered_cell.append(l)
+        cell_lines = filtered_cell
+
+        full_text = "\n".join(l[3] for l in cell_lines)
+        if "Tipo:" not in full_text or ("Categoria:" not in full_text and "CATEGORIA:" not in full_text):
+            return
+
+        # Name: largest font near top of cell (y < y_min + 45) or above flavor/Effetto
+        # Note: p.545 places Scontro / Stabilizzare un Alleato title around y_min + 70, after Effetto Aggiuntivo!
+        title_cands = [
+            l for l in cell_lines
+            if l[0] < col_x0 + 205
+            and l[3] not in ("POTENZA", "POWER", "Name", "Move Description")
+            and not l[3].startswith(("Tipo:", "Precisione:", "PRECISONE:", "TIRO AZIONE:", "Riserva di", "Effetto Aggiuntivo", "Effeto Aggiuntivo"))
+            and not re.fullmatch(r"[-*\d]+", l[3])
+            and l[2] >= 13.5
+        ]
+        if not title_cands:
+            return
+        # Sort by size desc, then y closeness to y_min
+        title_cands.sort(key=lambda t: (-t[2], t[1]))
+        name_it = clean_text(title_cands[0][3])
+        if name_it == "Vasterngia":
+            name_it = "Vastenergia"
+        if name_it in ("Name", "POTENZA", "POWER"):
+            return
+
+        # Right-side icon box lines
+        icon_lines = [
+            (l[1], l[3])
+            for l in cell_lines
+            if l[0] >= col_x0 + 180
+        ]
+
+        # Left-side body lines (x < col_x0 + 180) ordered top to bottom
+        body = sorted([l for l in cell_lines if l[0] < col_x0 + 180], key=lambda l: l[1])
+
+        # Locate Effetto Aggiuntivo block vs Flavor block (bottom bar usually starts >= title_y + 72 or has smaller/different gap)
+        # Reconstruct structured card text from body lines excluding title & header junk
+        structured_lines: list[str] = []
+        flavor_lines: list[str] = []
+        title_y = title_cands[0][1]
+        saw_effetto = False
+        prev_y: float | None = None
+
+        for lx, ly, lsz, ltxt in body:
+            if ltxt == name_it and abs(ly - title_y) < 3.0:
+                continue
+            if ltxt in ("POTENZA", "POWER"):
+                continue
+            if ltxt.startswith("Effetto Aggiuntivo") or ltxt.startswith("Effeto Aggiuntivo"):
+                saw_effetto = True
+            # After Effetto starts, a Move Description anchor, large vertical gap (> 16pt), or bottom band begins flavor
+            if saw_effetto and prev_y is not None and (
+                (move_desc_y is not None and ly >= move_desc_y - 1.5)
+                or (ly - prev_y) > 16.0
+                or (ly >= y_min + 120 and (ly - prev_y) > 13.5)
+            ):
+                flavor_lines.append(ltxt)
+                prev_y = ly
+                continue
+            if flavor_lines:
+                flavor_lines.append(ltxt)
+            else:
+                structured_lines.append(ltxt)
+            prev_y = ly
+
+        joined = clean_text(" ".join(structured_lines))
+        # Handle p.545 layout where flavor sits at bottom below title
+        flavor_it = clean_text(" ".join(flavor_lines))
+
+        # Parse Tipo & Categoria
+        m_tc = re.search(
+            r"Tipo:\s*([A-Za-zÀ-ÿ]+)?\s*Categoria:\s*([A-Za-zÀ-ÿ/]+)",
+            joined,
+            re.IGNORECASE,
+        )
+        raw_type = (m_tc.group(1) or "") if m_tc else ""
+        raw_cat = (m_tc.group(2) or "Supporto") if m_tc else "Supporto"
+
+        move_type = TYPE_IT_TO_EN.get(strip_accents_lower(raw_type))
+        if not move_type and page_type:
+            move_type = page_type
+        if not move_type:
+            move_type = "Normal"
+
+        cat_low = strip_accents_lower(raw_cat)
+        if "fisic" in cat_low or "phys" in cat_low:
+            category = "Physical"
+        elif "special" in cat_low:
+            category = "Special"
+        else:
+            category = "Support"
+
+        # Parse Precisione / TIRO AZIONE
+        m_acc = re.search(
+            r"(?:Precisione|PrecisONE|TIRO AZIONE)\s*:\s*(.*?)(?=\s*Riserva\s+d[iI]\s+Dann[oi]\s*:)",
+            joined,
+            re.IGNORECASE,
+        )
+        acc_attrs, acc_skills = parse_accuracy_field(m_acc.group(1) if m_acc else "")
+
+        # Parse Riserva di Danno
+        m_dmg = re.search(
+            r"Riserva\s+d[iI]\s+Dann[oi]\s*:\s*(.*?)(?=\s*Effet+o\s+Aggiuntivo\s*:)",
+            joined,
+            re.IGNORECASE,
+        )
+        dmg_raw = m_dmg.group(1).strip() if m_dmg else "-"
+        dmg_attrs = parse_damage_attributes(dmg_raw, category)
+
+        # Parse Effetto Aggiuntivo
+        m_eff = re.search(r"Effet+o\s+Aggiuntivo\s*:\s*(.*)$", joined, re.IGNORECASE)
+        effect_it = clean_text(m_eff.group(1)) if m_eff else "Bersaglio Singolo."
+
+        # Parse Power from POTENZA box (right side above Tipo) OR Riserva di Danno + N
+        power = 0
+        pwr_cands = [
+            ntxt for ny, ntxt in icon_lines
+            if ny <= y_min + 45 and re.fullmatch(r"\d+\*?", ntxt.strip())
+        ]
+        p_from_dmg = extract_power_from_damage_pool(dmg_raw)
+        if category == "Support" and p_from_dmg is None:
+            power = 0
+        elif has_ghost and p_from_dmg is not None:
+            power = p_from_dmg
+        elif pwr_cands:
+            power = int(re.sub(r"\D", "", pwr_cands[0]))
+        elif p_from_dmg is not None:
+            power = p_from_dmg
+
+        mech = parse_move_mechanics(name_it, move_type, category, effect_it, icon_lines)
+
+        key = norm_key(name_it)
+        if key in MVP_MOVES:
+            move_id, name_en = MVP_MOVES[key]
+        else:
+            base_slug = slugify(name_it)
+            move_id = base_slug
+            n = 2
+            while move_id in used_ids:
+                move_id = f"{base_slug}-{n}"
+                n += 1
+            name_en = name_it
+
+        used_ids.add(move_id)
+        entry: dict[str, Any] = {
+            "id": move_id,
+            "name": name_en,
+            "nameIt": name_it,
+            "type": move_type,
+            "category": category,
+            "power": power,
+            "accuracyAttributes": acc_attrs,
+            "accuracySkills": acc_skills,
+        }
+        if dmg_attrs:
+            entry["damageAttributes"] = dmg_attrs
+        entry.update(mech)
+        entry["effectIt"] = effect_it
+        if flavor_it and flavor_it != effect_it:
+            entry["flavorIt"] = flavor_it
+
+        moves.append(entry)
+        norm_to_move[key] = entry
+        norm_to_move[strip_accents_lower(name_it)] = entry
+        norm_to_move[re.sub(r"[^a-z0-9]", "", strip_accents_lower(name_it))] = entry
+
+    for pno in range(456, 546):
+        page = doc[pno - 1]
+        td = page.get_text("dict")
+
+        # Determine page type header (top-right or intro box "Mosse <Tipo>")
+        page_type: str | None = None
+        all_lines: list[tuple[float, float, float, str]] = []
+        for block in td["blocks"]:
+            if block["type"] != 0:
+                continue
+            for line in block["lines"]:
+                spans = [s for s in line["spans"] if s["text"].strip()]
+                if not spans:
+                    continue
+                txt = join_spans(spans)
+                if not txt:
+                    continue
+                x0, y0, x1, y1 = line["bbox"]
+                max_sz = max(s["size"] for s in spans)
+                all_lines.append((x0, y0, max_sz, txt))
+                if y0 < 75:
+                    for k, v in TYPE_IT_TO_EN.items():
+                        if strip_accents_lower(txt) == k:
+                            page_type = v
+
+        if pno == 545:
+            # p.545 has two special stacked entries at top left (Scontro, Stabilizzare un Alleato)
+            left_special = [l for l in all_lines if l[0] < 305 and l[1] < 410]
+            # Split between Scontro and Stabilizzare un Alleato
+            split_y = 205.0
+            for lx, ly, lsz, ltxt in left_special:
+                if "Stabilizzare" in ltxt:
+                    split_y = min(split_y, ly - 5)
+            # Find POTENZA above Stabilizzare un Alleato
+            potenzas = sorted(l[1] for l in left_special if l[3] == "POTENZA")
+            if len(potenzas) >= 2:
+                split_y = potenzas[1] - 6.0
+            c1 = [l for l in left_special if 74 <= l[1] < split_y]
+            c2 = [l for l in left_special if split_y <= l[1] < 410]
+            if c1:
+                process_cell(c1, 10.0, 74.0, page_type)
+            if c2:
+                process_cell(c2, 10.0, split_y, page_type)
+            continue
+
+        for cx0, cx1 in col_bounds:
+            for ry0, ry1 in row_bands:
+                cell = [
+                    l for l in all_lines
+                    if cx0 <= l[0] < cx1 and ry0 <= l[1] < ry1
+                ]
+                if cell:
+                    process_cell(cell, cx0, ry0, page_type)
+
+    moves.sort(key=lambda m: strip_accents_lower(m["nameIt"]))
+    return moves, norm_to_move
+
+
+# ---------------------------------------------------------------------------
+# 3. POKÉDEX EXTRACTION (pp. 138 - 447)
+# ---------------------------------------------------------------------------
+
+def classify_rank_ball(drawings_in_box: list[dict[str, Any]]) -> str:
+    """Classify Pokédex move rank icon from vector RGB fills."""
+    colors: list[tuple[float, float, float]] = []
+    for d in drawings_in_box:
+        f = d.get("fill")
+        if f and len(f) == 3:
+            r, g, b = f
+            # Ignore pure black/white/grey outlines & neutral dots
+            if max(r, g, b) < 0.28 or min(r, g, b) > 0.85:
+                continue
+            if abs(r - g) < 0.08 and abs(g - b) < 0.08:
+                continue
+            colors.append((r, g, b))
+
+    if not colors:
+        return "starter"
+
+    teal = sum(1 for r, g, b in colors if g > 0.55 and b > 0.55 and r < 0.35)
+    purple = sum(1 for r, g, b in colors if r > 0.45 and b > 0.45 and g < 0.45)
+    orange = sum(1 for r, g, b in colors if r > 0.72 and 0.25 <= g <= 0.58 and b < 0.25)
+    green = sum(1 for r, g, b in colors if g > 0.55 and r < 0.60 and b < 0.68)
+    yellow = sum(1 for r, g, b in colors if r > 0.78 and g > 0.62 and b < 0.32)
+    blue = sum(1 for r, g, b in colors if b > 0.60 and r < 0.35 and g >= 0.38)
+    red = sum(1 for r, g, b in colors if r > 0.70 and g < 0.32 and b < 0.32)
+
+    if teal >= 1:
+        return "champion"
+    if purple >= 1:
+        return "master"
+    if orange >= 1 or green >= 2:
+        return "expert"
+    if yellow >= 1:
+        return "advanced"
+    if blue >= 1 and red == 0:
+        return "standard"
+    if blue >= 1 and red >= 1:
+        # Ace Pokéball vs Great Ball? Wait: standard uses blue+red stripes!
+        return "standard"
+    if red >= 3:
+        return "ace"
+    if red >= 1:
+        return "rookie"
+    if green >= 1:
+        return "expert"
+    return "starter"
+
+
+def extract_stat_dots(drawings: list[dict[str, Any]], x_start: float, x_end: float, row_y: float) -> tuple[int, int]:
+    """Count filled (min) and unfilled (max - min) vector dots in an attribute row."""
+    seen: list[tuple[float, float, int]] = []  # (cx, cy, kind: 1=filled, 0=empty)
+    for d in drawings:
+        r = d["rect"]
+        if not (x_start <= r.x0 <= x_end and abs((r.y0 + r.y1) / 2.0 - (row_y + 4.5)) <= 7.0):
+            continue
+        if not (4.2 <= r.width <= 9.5 and 4.2 <= r.height <= 9.5 and abs(r.width - r.height) <= 1.8):
+            continue
+        f = d.get("fill")
+        if not f or len(f) != 3:
+            continue
+        avg = sum(f) / 3.0
+        if avg < 0.55:
+            kind = 1
+        elif avg > 0.72:
+            kind = 0
+        else:
+            continue
+        cx, cy = (r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0
+        # Deduplicate overlapping stroke/fill passes at same center
+        duplicate = False
+        for sx, sy, sk in seen:
+            if abs(sx - cx) < 2.2 and abs(sy - cy) < 2.2 and sk == kind:
+                duplicate = True
+                break
+        if not duplicate:
+            seen.append((cx, cy, kind))
+
+    # Cluster by x coordinate (dots spaced ~6.5pt apart)
+    if not seen:
+        return 1, 3
+    seen.sort(key=lambda t: t[0])
+    clusters: list[int] = []
+    last_x = -999.0
+    for cx, _, kind in seen:
+        if cx - last_x < 2.5:
+            # Prefer filled if both exist in same slot
+            clusters[-1] = max(clusters[-1], kind)
+        else:
+            clusters.append(kind)
+            last_x = cx
+
+    min_v = sum(clusters)
+    max_v = len(clusters)
+    min_v = max(1, min_v)
+    max_v = max(min_v, max_v)
+    return min_v, max_v
+
+
+def extract_pokedex(
+    doc: pymupdf.Document,
+    norm_to_ability: dict[str, dict[str, Any]],
+    norm_to_move: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    cards: list[dict[str, Any]] = []
+    band_bounds = [(16.0, 252.0), (252.0, 489.0), (489.0, 727.0), (727.0, 975.0)]
+    last_dex = 0
+    unmatched_abilities: Counter[str] = Counter()
+    unmatched_moves: Counter[str] = Counter()
+
+    def resolve_ability(raw_name: str) -> str | None:
+        nk = norm_key(raw_name)
+        sk = strip_accents_lower(raw_name)
+        ak = re.sub(r"[^a-z0-9]", "", sk)
+        for cand in (nk, sk, ak, ABILITY_NAME_ALIASES.get(nk, ""), ABILITY_NAME_ALIASES.get(sk, "")):
+            if cand and cand in norm_to_ability:
+                return norm_to_ability[cand]["id"]
+        return None
+
+    def resolve_move(raw_name: str) -> str | None:
+        nk = norm_key(raw_name)
+        sk = strip_accents_lower(raw_name)
+        ak = re.sub(r"[^a-z0-9]", "", sk)
+        for cand in (
+            nk,
+            sk,
+            ak,
+            MOVE_NAME_ALIASES.get(nk, ""),
+            MOVE_NAME_ALIASES.get(sk, ""),
+        ):
+            if cand and cand in norm_to_move:
+                return norm_to_move[cand]["id"]
+        return None
+
+    for pno in range(138, 448):
+        page = doc[pno - 1]
+        td = page.get_text("dict")
+        drawings = page.get_drawings()
+
+        # Collect all text lines with geometry
+        page_lines: list[tuple[float, float, float, float, float, str]] = []
+        for b in td["blocks"]:
+            if b["type"] != 0:
+                continue
+            for l in b["lines"]:
+                spans = [s for s in l["spans"] if s["text"].strip()]
+                if not spans:
+                    continue
+                txt = join_spans(spans)
+                if not txt:
+                    continue
+                lx0, ly0, lx1, ly1 = l["bbox"]
+                max_sz = max(s["size"] for s in spans)
+                page_lines.append((lx0, ly0, lx1, ly1, max_sz, txt))
+
+        for by0, by1 in band_bounds:
+            band_lines = [l for l in page_lines if by0 <= (l[1] + l[3]) / 2.0 < by1]
+            abil_lines = [l for l in band_lines if "Abilità" in l[5] or "Abilities" in l[5]]
+            if not abil_lines:
+                continue
+
+            abil_x0, abil_y0 = abil_lines[0][0], abil_lines[0][1]
+            stats_on_left = abil_x0 < 300.0
+
+            if stats_on_left:
+                title_x_range = (10.0, 162.0)
+                stats_x_range = (158.0, 300.0)
+                dot_x_range = (212.0, 300.0)
+                move_cols = [
+                    {"rango_x": (296.0, 326.0), "text_x": (325.0, 443.0)},
+                    {"rango_x": (440.0, 472.0), "text_x": (471.0, 598.0)},
+                ]
+            else:
+                title_x_range = (302.0, 452.0)
+                stats_x_range = (448.0, 598.0)
+                dot_x_range = (500.0, 595.0)
+                move_cols = [
+                    {"rango_x": (14.0, 46.0), "text_x": (45.0, 164.0)},
+                    {"rango_x": (160.0, 192.0), "text_x": (191.0, 306.0)},
+                ]
+
+            # 1. Name & Dex Number
+            header_cands = [
+                l for l in band_lines
+                if title_x_range[0] <= l[0] < title_x_range[1]
+                and by0 <= l[1] <= by0 + 50.0
+                and l[4] >= 13.0
+                and not l[5].startswith("Pokédex")
+            ]
+            if not header_cands:
+                # Fallback widen y slightly
+                header_cands = [
+                    l for l in band_lines
+                    if title_x_range[0] <= l[0] < title_x_range[1]
+                    and l[4] >= 14.0
+                ]
+            if not header_cands:
+                continue
+            header_cands.sort(key=lambda l: (-l[4], l[1]))
+            top_cand = header_cands[0]
+            same_row = sorted(
+                [l for l in header_cands if abs(l[1] - top_cand[1]) <= 6.0],
+                key=lambda l: l[0],
+            )
+            raw_title = clean_text(" ".join(l[5] for l in same_row))
+            m_dex = re.match(r"^#(\d+)\s+(.+)$", raw_title)
+            if m_dex:
+                dex_num = int(m_dex.group(1))
+                name = clean_text(m_dex.group(2))
+                last_dex = dex_num
+            else:
+                name = clean_text(raw_title)
+                # Try reading #NNN from mini-evolution labels at bottom of stats block
+                mini_nums = [
+                    int(m.group(1))
+                    for l in band_lines
+                    if stats_x_range[0] <= l[0] <= stats_x_range[1] and l[1] > by1 - 35
+                    for m in [re.search(r"#(\d+)", l[5])] if m
+                ]
+                dex_num = mini_nums[-1] if mini_nums else last_dex
+                last_dex = dex_num
+
+            # 2. Types
+            type_lines = sorted(
+                [
+                    l for l in band_lines
+                    if stats_x_range[0] <= l[0] < stats_x_range[1]
+                    and by0 <= l[1] <= by0 + 42.0
+                ],
+                key=lambda l: l[0],
+            )
+            types: list[str] = []
+            for tl in type_lines:
+                txt = re.sub(r"Tipo:\s*", "", tl[5], flags=re.IGNORECASE).strip()
+                for tok in txt.split():
+                    t_en = TYPE_IT_TO_EN.get(strip_accents_lower(tok))
+                    if t_en and t_en not in types:
+                        types.append(t_en)
+            if not types:
+                types = ["Normal"]
+
+            # 3. Attribute dots (Dexterity anchor -> all 5 rows spaced by ~18.0pt)
+            dex_anchors = [
+                l for l in band_lines
+                if stats_x_range[0] <= l[0] < stats_x_range[1]
+                and strip_accents_lower(l[5]) in ("destrezza", "dexterity")
+            ]
+            y_dex = dex_anchors[0][1] if dex_anchors else (by0 + 62.0)
+            row_ys = {
+                "strength": y_dex - 18.0,
+                "dexterity": y_dex,
+                "vitality": y_dex + 18.0,
+                "special": y_dex + 36.0,
+                "insight": y_dex + 54.0,
+            }
+            band_drawings = [
+                d for d in drawings
+                if by0 - 5 <= d["rect"].y0 <= by1 + 5
+            ]
+            attrs: dict[str, dict[str, int]] = {}
+            for ak, ay in row_ys.items():
+                mn, mx = extract_stat_dots(band_drawings, dot_x_range[0], dot_x_range[1], ay)
+                attrs[ak] = {"min": mn, "max": mx}
+
+            # 4. Base HP (large numeral sz >= 17 in PS: Base area)
+            hp_cands = [
+                l for l in band_lines
+                if (stats_x_range[0] + 25) <= l[0] <= (stats_x_range[0] + 65)
+                and (y_dex + 62.0) <= l[1] <= (y_dex + 92.0)
+                and l[4] >= 17.0
+                and re.fullmatch(r"\d+", l[5].strip())
+            ]
+            base_hp = int(hp_cands[0][5]) if hp_cands else 3
+
+            # 5. Suggested Rank
+            rank_lines = [
+                l for l in band_lines
+                if (stats_x_range[0] + 62) <= l[0] < stats_x_range[1]
+                and (y_dex + 60.0) <= l[1] <= (y_dex + 100.0)
+                and "rango" not in l[5].lower()
+            ]
+            suggested_rank = "standard"
+            for rl in rank_lines:
+                for tok in rl[5].split():
+                    rk = RANK_IT_TO_ID.get(strip_accents_lower(tok))
+                    if rk:
+                        suggested_rank = rk
+                        break
+
+            # 6. Abilities
+            st_evo_lines = [
+                l for l in band_lines
+                if stats_x_range[0] <= l[0] < stats_x_range[1]
+                and l[5].lower().startswith(("stadio evolutiv", "tempo di evoluzione", "evolve con"))
+            ]
+            y_evo_start = min((l[1] for l in st_evo_lines), default=(abil_y0 + 28.0))
+            ab_text_lines = sorted(
+                [
+                    l for l in band_lines
+                    if stats_x_range[0] <= l[0] < stats_x_range[1]
+                    and (abil_y0 - 0.5) <= l[1] < (y_evo_start - 1.5)
+                    and l[4] < 16.5
+                    and not re.match(
+                        r"^(?:PS|HP|Base|Rango\s*Suggerito.*|Iniziale|Principiante|Standard|Avanzato|Esperto|Asso|Maestro|Campione|\d+)\s*:?$",
+                        l[5],
+                        re.IGNORECASE,
+                    )
+                ],
+                key=lambda l: (l[1], l[0]),
+            )
+            ab_raw = " ".join(l[5] for l in ab_text_lines)
+            ab_raw = re.sub(r"(?:Abilità|Abilities)\s*:\s*", "", ab_raw, flags=re.IGNORECASE).strip()
+
+            # Split abilities by comma, "/", " e ", " o " cleanly while respecting multi-word names like "Pelle Scura e Magidifesa"
+            # First split by "," and "/", then try matching " e " / " o " greedily against known ability dict!
+            ability_ids: list[str] = []
+            for chunk in re.split(r"[,/|]", ab_raw):
+                chunk = clean_text(chunk)
+                if not chunk:
+                    continue
+                direct = resolve_ability(chunk)
+                if direct:
+                    if direct not in ability_ids:
+                        ability_ids.append(direct)
+                    continue
+                # Try splitting on " e " or " o " or " ed "
+                sub_parts = re.split(r"\s+(?:e|ed|o|or|and)\s+", chunk, flags=re.IGNORECASE)
+                if len(sub_parts) > 1:
+                    all_ok = True
+                    temp_ids: list[str] = []
+                    for sp in sub_parts:
+                        aid = resolve_ability(sp)
+                        if aid:
+                            temp_ids.append(aid)
+                        else:
+                            all_ok = False
+                            unmatched_abilities[f"{sp} (in {name})"] += 1
+                    for aid in temp_ids:
+                        if aid not in ability_ids:
+                            ability_ids.append(aid)
+                else:
+                    unmatched_abilities[f"{chunk} (in {name})"] += 1
+
+            if not ability_ids:
+                # Never leave empty if PDF had any known fallback
+                ability_ids = ["run-away"]
+
+            # 7. Evolution info & Stage
+            evo_raw = clean_text(" ".join(
+                l[5] for l in sorted(st_evo_lines, key=lambda x: x[1])
+            ))
+            evo_low = strip_accents_lower(evo_raw)
+            if "intermedi" in evo_low or "second" in evo_low:
+                evo_stage = "Second"
+            elif any(w in evo_low for w in ("final", "megaevol", "gigamax", "leggend", "mitic", "unica")):
+                evo_stage = "Final"
+            else:
+                evo_stage = "First"
+            evolution_info_it = evo_raw or "Stadio Base."
+
+            # 8. Height, Weight & Description from left/title column
+            info_lines = sorted(
+                [
+                    l for l in band_lines
+                    if title_x_range[0] <= l[0] < title_x_range[1]
+                    and l[1] > header_cands[0][1] + 15.0
+                ],
+                key=lambda l: (l[1], l[0]),
+            )
+            info_text = clean_text(" ".join(l[5] for l in info_lines))
+            m_h = re.search(r"(\d+(?:[.,]\d+)?)\s*m\b", info_text)
+            m_w = re.search(r"(\d+(?:[.,]\d+)?)\s*kg\b", info_text, re.IGNORECASE)
+            height_m = float(m_h.group(1).replace(",", ".")) if m_h else 0.7
+            weight_kg = float(m_w.group(1).replace(",", ".")) if m_w else 10.0
+
+            desc_lines = [
+                l[5] for l in info_lines
+                if not re.match(r"^(ALTEZZA|PESO|HEIGHT|WEIGHT)\b", l[5], re.IGNORECASE)
+                and not re.search(r"\d+(?:[.,]\d+)?\s*(?:m\s*/|kg\s*/|lbs)", l[5], re.IGNORECASE)
+                and len(l[5]) > 14
+            ]
+            # Skip short category subtitle like "Pokémon Seme" if multiple lines
+            if len(desc_lines) > 1 and desc_lines[0].startswith("Pokémon "):
+                desc_lines = desc_lines[1:]
+            description_it = clean_text(" ".join(desc_lines)) or f"Voce Pokédex di {name}."
+
+            # 9. Learnset (2 columns, rank balls + move names)
+            learnset: list[dict[str, str]] = []
+            seen_move_ids: set[str] = set()
+
+            for col in move_cols:
+                rx0, rx1 = col["rango_x"]
+                tx0, tx1 = col["text_x"]
+                hdr_lines = [
+                    l for l in band_lines
+                    if rx0 <= l[0] <= tx1 and by0 <= l[1] <= by0 + 36.0
+                    and ("Mossa" in l[5] or "Rango" in l[5] or "RANGO" in l[5])
+                ]
+                tbl_top = (max(l[3] for l in hdr_lines) - 1.0) if hdr_lines else (by0 + 28.0)
+
+                col_move_lines = sorted(
+                    [
+                        l for l in band_lines
+                        if tx0 <= l[0] < tx1
+                        and tbl_top <= l[1] < by1 - 2.0
+                        and l[5] not in ("Tipo", "TIPO", "Mossa", "MOSSA", "Nome della")
+                    ],
+                    key=lambda l: (l[1], l[0]),
+                )
+                # Group lines on same y row (~4pt tolerance) -> left part may be Type, right part is Move Name
+                rows: list[list[tuple[float, float, float, float, float, str]]] = []
+                for l in col_move_lines:
+                    if not rows or abs(l[1] - rows[-1][0][1]) > 5.5:
+                        rows.append([l])
+                    else:
+                        rows[-1].append(l)
+
+                for row in rows:
+                    row.sort(key=lambda l: l[0])
+                    row_y = row[0][1]
+                    row_y_mid = (row[0][1] + row[0][3]) / 2.0
+                    row_text = clean_text(" ".join(l[5] for l in row))
+                    if not row_text or row_text.startswith("Nome della"):
+                        continue
+
+                    # Strip leading type token if PyMuPDF merged Type + Move Name on same line
+                    tokens = row_text.split()
+                    if len(tokens) == 1 and strip_accents_lower(tokens[0]) in TYPE_IT_TO_EN:
+                        continue
+                    if len(tokens) >= 2 and strip_accents_lower(tokens[0]) in TYPE_IT_TO_EN:
+                        move_name_raw = " ".join(tokens[1:])
+                    else:
+                        move_name_raw = row_text
+
+                    move_name_raw = re.sub(r"\s+y$", "", move_name_raw).strip()
+
+                    mid = resolve_move(move_name_raw)
+                    if not mid:
+                        unmatched_moves[move_name_raw] += 1
+                        continue
+
+                    # Inspect vector drawings in rank ball box at (rx0..rx1, row_y_mid ± 7)
+                    ball_drawings = [
+                        d for d in band_drawings
+                        if (rx0 - 3.0) <= d["rect"].x0 <= (rx1 + 3.0)
+                        and abs((d["rect"].y0 + d["rect"].y1) / 2.0 - row_y_mid) <= 7.0
+                        and d["rect"].width <= 16.0 and d["rect"].height <= 16.0
+                    ]
+                    rank_id = classify_rank_ball(ball_drawings)
+                    if mid not in seen_move_ids:
+                        seen_move_ids.add(mid)
+                        learnset.append({"rank": rank_id, "moveId": mid})
+
+            cards.append({
+                "id": "",  # populated below after disambiguating forms
+                "dexNumber": dex_num,
+                "name": name,
+                "types": types[:2],
+                "baseHp": base_hp,
+                "suggestedRank": suggested_rank,
+                "evolutiveStage": evo_stage,
+                "evolutionInfoIt": evolution_info_it,
+                "heightM": height_m,
+                "weightKg": weight_kg,
+                "attributes": attrs,
+                "abilities": ability_ids,
+                "descriptionIt": description_it,
+                "learnset": learnset,
+                "_pno": pno,
+            })
+
+    # Disambiguate any cards sharing the exact same name (e.g. Ogerpon masks, Rotom/Deoxys forms)
+    name_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for c in cards:
+        name_groups[c["name"]].append(c)
+
+    used_ids: set[str] = set()
+    for base_name, group in name_groups.items():
+        if len(group) == 1:
+            c = group[0]
+            sid = slugify(c["name"])
+            if sid in used_ids:
+                sid = f"{sid}-{c['dexNumber']}"
+            c["id"] = sid
+            used_ids.add(sid)
+        else:
+            for idx, c in enumerate(group):
+                # Try type suffix or evo stage or index to distinguish cleanly
+                t_suffix = "/".join(t for t in c["types"])
+                label_suffix = None
+                desc_low = strip_accents_lower(c["descriptionIt"] + " " + c["evolutionInfoIt"])
+                for kw, lbl in [
+                    ("maschera focolare", "Maschera Focolare"),
+                    ("maschera pozzo", "Maschera Pozzo"),
+                    ("maschera fondamenta", "Maschera Fondamenta"),
+                    ("maschera turchese", "Maschera Turchese"),
+                    ("forma attacco", "Forma Attacco"),
+                    ("forma difesa", "Forma Difesa"),
+                    ("forma velocità", "Forma Velocità"),
+                    ("forma origine", "Forma Origine"),
+                    ("forma cielo", "Forma Cielo"),
+                    ("forma totem", "Forma Totem"),
+                ]:
+                    if kw in desc_low:
+                        label_suffix = lbl
+                        break
+                if not label_suffix:
+                    if idx == 0 and len(c["types"]) == 1:
+                        label_suffix = None
+                    else:
+                        label_suffix = t_suffix
+                if label_suffix:
+                    candidate_name = f"{base_name} ({label_suffix})"
+                elif idx > 0:
+                    candidate_name = f"{base_name} (Forma {idx + 1})"
+                else:
+                    candidate_name = base_name
+                # Guarantee uniqueness even among same-type forms
+                final_name = candidate_name
+                n = 2
+                while any(x["name"] == final_name for x in group if x is not c and x.get("id")):
+                    final_name = f"{candidate_name} {n}"
+                    n += 1
+                c["name"] = final_name
+                sid = slugify(final_name)
+                n = 2
+                while sid in used_ids:
+                    sid = f"{slugify(final_name)}-{n}"
+                    n += 1
+                c["id"] = sid
+                used_ids.add(sid)
+
+    for c in cards:
+        c.pop("_pno", None)
+
+    stats = {
+        "cards_extracted": len(cards),
+        "unmatched_abilities": unmatched_abilities,
+        "unmatched_moves": unmatched_moves,
+    }
+    return cards, stats
+
+
+# ---------------------------------------------------------------------------
+# 4. VALIDATION & CLI ENTRYPOINT
+# ---------------------------------------------------------------------------
+
+def validate_datasets(
+    abilities: list[dict[str, Any]],
+    moves: list[dict[str, Any]],
+    pokedex: list[dict[str, Any]],
+) -> list[str]:
+    errors: list[str] = []
+
+    ab_ids = [a["id"] for a in abilities]
+    mv_ids = [m["id"] for m in moves]
+    pk_ids = [p["id"] for p in pokedex]
+
+    if len(ab_ids) != len(set(ab_ids)):
+        errors.append("Duplicate ability IDs detected")
+    if len(mv_ids) != len(set(mv_ids)):
+        errors.append("Duplicate move IDs detected")
+    if len(pk_ids) != len(set(pk_ids)):
+        errors.append("Duplicate Pokédex IDs detected")
+
+    ab_set = set(ab_ids)
+    mv_set = set(mv_ids)
+    valid_types = set(TYPE_IT_TO_EN.values())
+    valid_ranks = {"starter", "rookie", "standard", "advanced", "expert", "ace", "master", "champion"}
+
+    for m_id, _ in MVP_MOVES.values():
+        if m_id not in mv_set:
+            errors.append(f"Missing MVP move ID: {m_id}")
+    for a_id, _ in MVP_ABILITIES.values():
+        if a_id not in ab_set:
+            errors.append(f"Missing MVP ability ID: {a_id}")
+
+    for m in moves:
+        if m["type"] not in valid_types:
+            errors.append(f"Move {m['id']} invalid type {m['type']}")
+        if m["category"] not in ("Physical", "Special", "Support"):
+            errors.append(f"Move {m['id']} invalid category {m['category']}")
+        if not m["accuracyAttributes"] or not m["accuracySkills"]:
+            errors.append(f"Move {m['id']} missing accuracy attrs/skills")
+
+    for sp in pokedex:
+        if not sp["types"] or not all(t in valid_types for t in sp["types"]):
+            errors.append(f"Species {sp['id']} invalid types {sp['types']}")
+        if sp["suggestedRank"] not in valid_ranks:
+            errors.append(f"Species {sp['id']} invalid rank {sp['suggestedRank']}")
+        if sp["baseHp"] < 1:
+            errors.append(f"Species {sp['id']} invalid baseHp {sp['baseHp']}")
+        for ak, vals in sp["attributes"].items():
+            if vals["min"] < 1 or vals["min"] > vals["max"] or vals["max"] > 12:
+                errors.append(f"Species {sp['id']} invalid attr {ak}: {vals}")
+        for ab in sp["abilities"]:
+            if ab not in ab_set:
+                errors.append(f"Species {sp['id']} references unknown ability {ab}")
+        for lr in sp["learnset"]:
+            if lr["rank"] not in valid_ranks:
+                errors.append(f"Species {sp['id']} invalid learnset rank {lr['rank']}")
+            if lr["moveId"] not in mv_set:
+                errors.append(f"Species {sp['id']} references unknown move {lr['moveId']}")
+
+    # Golden checks on MVP starters
+    sp_map = {s["id"]: s for s in pokedex}
+    golden = {
+        "bulbasaur": (3, "rookie", ["Grass", "Poison"]),
+        "charmander": (3, "rookie", ["Fire"]),
+        "squirtle": (3, "rookie", ["Water"]),
+        "pidgey": (3, "starter", ["Normal", "Flying"]),
+        "rattata": (3, "starter", ["Normal"]),
+        "pikachu": (4, "rookie", ["Electric"]),
+    }
+    for gid, (bhp, grk, gtypes) in golden.items():
+        if gid not in sp_map:
+            errors.append(f"Golden species missing: {gid}")
+        else:
+            gsp = sp_map[gid]
+            if gsp["baseHp"] != bhp or gsp["suggestedRank"] != grk or gsp["types"] != gtypes:
+                errors.append(f"Golden mismatch for {gid}: got hp={gsp['baseHp']} rk={gsp['suggestedRank']} types={gsp['types']}")
+
+    return errors
+
+
+def main() -> int:
+    pdf_path = find_pdf_path()
+    print(f"Reading PDF: {pdf_path}")
+    doc = pymupdf.open(str(pdf_path))
+
+    abilities, norm_to_ab = extract_abilities(doc)
+    print(f"Extracted Abilities: {len(abilities)}")
+
+    moves, norm_to_mv = extract_moves(doc)
+    print(f"Extracted Moves:     {len(moves)}")
+
+    pokedex, stats = extract_pokedex(doc, norm_to_ab, norm_to_mv)
+    print(f"Extracted Pokédex:   {len(pokedex)}")
+
+    if stats["unmatched_abilities"]:
+        print("\n[WARN] Unmatched ability tokens (top 30):")
+        for k, c in stats["unmatched_abilities"].most_common(30):
+            print(f"  {c:3d}x {k!r}")
+    if stats["unmatched_moves"]:
+        print("\n[WARN] Unmatched move tokens (top 40):")
+        for k, c in stats["unmatched_moves"].most_common(40):
+            print(f"  {c:3d}x {k!r}")
+
+    errors = validate_datasets(abilities, moves, pokedex)
+    if errors:
+        print(f"\n[ERROR] Validation failed with {len(errors)} error(s):")
+        for e in errors[:30]:
+            print(" ", e)
+        return 1
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Compact UTF-8 JSON keeps asset size fast (~1.5 MB total vs 5+ MB with indentation)
+    (DATA_DIR / "abilities.json").write_text(
+        json.dumps(abilities, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    (DATA_DIR / "moves.json").write_text(
+        json.dumps(moves, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    (DATA_DIR / "pokedex.json").write_text(
+        json.dumps(pokedex, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+
+    for fn in ("abilities.json", "moves.json", "pokedex.json", "typeChart.json"):
+        sz_kb = (DATA_DIR / fn).stat().st_size / 1024.0
+        print(f"  Wrote public/data/{fn} ({sz_kb:.1f} KB)")
+
+    print("\nValidation: ALL PASSED (0 broken references).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

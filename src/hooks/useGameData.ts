@@ -1,0 +1,102 @@
+import { useEffect, useState } from 'react';
+import type {
+  AbilityData,
+  MoveData,
+  PokemonSpecies,
+  TypeChart,
+} from '../types';
+
+export interface GameData {
+  pokedex: PokemonSpecies[];
+  speciesMap: Record<string, PokemonSpecies>;
+  moves: MoveData[];
+  movesMap: Record<string, MoveData>;
+  typeChart: TypeChart;
+  abilities: AbilityData[];
+  abilitiesMap: Record<string, AbilityData>;
+}
+
+let cachedData: GameData | null = null;
+let inflightPromise: Promise<GameData> | null = null;
+
+async function fetchJson<T>(relativePath: string): Promise<T> {
+  const base = import.meta.env.BASE_URL || './';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const response = await fetch(`${normalizedBase}${relativePath}`);
+  if (!response.ok) {
+    throw new Error(`Errore caricamento ${relativePath}: HTTP ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
+export async function loadGameData(): Promise<GameData> {
+  if (cachedData) return cachedData;
+  if (inflightPromise) return inflightPromise;
+
+  inflightPromise = Promise.all([
+    fetchJson<PokemonSpecies[]>('data/pokedex.json'),
+    fetchJson<MoveData[]>('data/moves.json'),
+    fetchJson<TypeChart>('data/typeChart.json'),
+    fetchJson<AbilityData[]>('data/abilities.json'),
+  ])
+    .then(([pokedex, moves, typeChart, abilities]) => {
+      const speciesMap = Object.fromEntries(
+        pokedex.map((s) => [s.id, s]),
+      ) as Record<string, PokemonSpecies>;
+      const movesMap = Object.fromEntries(
+        moves.map((m) => [m.id, m]),
+      ) as Record<string, MoveData>;
+      const abilitiesMap = Object.fromEntries(
+        abilities.map((a) => [a.id, a]),
+      ) as Record<string, AbilityData>;
+
+      cachedData = {
+        pokedex,
+        speciesMap,
+        moves,
+        movesMap,
+        typeChart,
+        abilities,
+        abilitiesMap,
+      };
+      return cachedData;
+    })
+    .finally(() => {
+      inflightPromise = null;
+    });
+
+  return inflightPromise;
+}
+
+export function useGameData(): {
+  data: GameData | null;
+  loading: boolean;
+  error: string | null;
+} {
+  const [data, setData] = useState<GameData | null>(cachedData);
+  const [loading, setLoading] = useState<boolean>(!cachedData);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cachedData) return;
+    let active = true;
+    loadGameData()
+      .then((loaded) => {
+        if (!active) return;
+        setData(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(
+          err instanceof Error ? err.message : 'Impossibile caricare i dati.',
+        );
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return { data, loading, error };
+}
