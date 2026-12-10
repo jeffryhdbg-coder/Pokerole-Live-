@@ -15,6 +15,7 @@ import type {
   SocialAttributeKey,
 } from '../types';
 import { DotTrack } from './DotTrack';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { TypeBadge } from './TypeBadge';
 
@@ -78,24 +79,40 @@ export function PlayerSummarySheet({
       className="space-y-4 rounded-2xl border border-[#283142] bg-[#151922] p-4 sm:p-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display truncate text-2xl font-bold text-slate-100">
-            {pokemon.nickname}
-          </h2>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {species.types.map((t) => (
-              <TypeBadge key={t} type={t} typeChart={data.typeChart} size="sm" />
-            ))}
-            <RankBadge rank={pokemon.rank} />
-            <span className="text-xs text-slate-400">
-              {RANK_CONFIGS[pokemon.rank].nameIt}
-            </span>
-          </div>
-          {ability && (
-            <p className="mt-1 text-xs text-slate-400">
-              Abilità: <strong className="text-slate-200">{ability.nameIt}</strong>
+        <div className="flex min-w-0 items-center gap-3.5">
+          <PokemonSprite
+            species={species}
+            typeChart={data.typeChart}
+            size="xl"
+          />
+          <div className="min-w-0">
+            <h2 className="font-display truncate text-2xl font-bold text-slate-100">
+              {pokemon.nickname}
+            </h2>
+            <p className="text-xs text-slate-400">
+              #{String(species.dexNumber).padStart(3, '0')} {species.name}
             </p>
-          )}
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {species.types.map((t) => (
+                <TypeBadge
+                  key={t}
+                  type={t}
+                  typeChart={data.typeChart}
+                  size="sm"
+                />
+              ))}
+              <RankBadge rank={pokemon.rank} />
+              <span className="text-xs text-slate-400">
+                {RANK_CONFIGS[pokemon.rank].nameIt}
+              </span>
+            </div>
+            {ability && (
+              <p className="mt-1 text-xs text-slate-400">
+                Abilità:{' '}
+                <strong className="text-slate-200">{ability.nameIt}</strong>
+              </p>
+            )}
+          </div>
         </div>
         <div className="flex w-full gap-2 sm:w-auto">
           <button

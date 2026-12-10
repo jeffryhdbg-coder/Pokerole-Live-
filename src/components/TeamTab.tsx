@@ -58,6 +58,7 @@ import type {
 } from '../types';
 import { DotTrack } from './DotTrack';
 import { PlayerSummarySheet } from './PlayerSummarySheet';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { SpeciesPicker } from './SpeciesPicker';
 import { TypeBadge } from './TypeBadge';
@@ -606,30 +607,38 @@ export function TeamTab({ data }: TeamTabProps) {
                       : 'border-[#283142] bg-[#151922] hover:border-[#39465e] hover:bg-[#191f2a]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-display truncate text-base font-bold text-slate-100">
-                          {pkmn.nickname}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <PokemonSprite
+                        species={sp}
+                        typeChart={data.typeChart}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-display truncate text-base font-bold text-slate-100">
+                            {pkmn.nickname}
+                          </span>
+                          <span className="font-mono-num text-xs text-slate-400">
+                            #{String(sp.dexNumber).padStart(3, '0')}
+                          </span>
+                        </div>
+                        <span className="block truncate text-xs text-slate-400">
+                          {sp.name}
                         </span>
-                        <span className="font-mono-num text-xs text-slate-400">
-                          #{String(sp.dexNumber).padStart(3, '0')}
-                        </span>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {sp.types.map((t) => (
+                            <TypeBadge
+                              key={t}
+                              type={t}
+                              typeChart={data.typeChart}
+                              size="sm"
+                            />
+                          ))}
+                        </div>
                       </div>
-                      <span className="text-xs text-slate-400">{sp.name}</span>
                     </div>
                     <RankBadge rank={pkmn.rank} />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {sp.types.map((t) => (
-                      <TypeBadge
-                        key={t}
-                        type={t}
-                        typeChart={data.typeChart}
-                        size="sm"
-                      />
-                    ))}
                   </div>
 
                   <div className="mt-1 space-y-1">
@@ -763,27 +772,33 @@ export function TeamTab({ data }: TeamTabProps) {
 
           {/* Header Bar */}
           <div className="flex flex-col justify-between gap-4 border-b border-[#283142] pb-5 lg:flex-row lg:items-center">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-end">
-              <div>
-                <label
-                  htmlFor="pkmn-nickname"
-                  className="mb-1 block text-xs font-medium text-slate-400"
-                >
-                  Soprannome ({selectedSpecies.name} #
-                  {String(selectedSpecies.dexNumber).padStart(3, '0')})
-                </label>
-                <input
-                  id="pkmn-nickname"
-                  type="text"
-                  value={selectedPokemon.nickname}
-                  onChange={(e) =>
-                    updatePokemon(selectedPokemon.instanceId, {
-                      nickname: e.target.value,
-                    })
-                  }
-                  className="font-display w-full rounded-lg border border-[#303a4f] bg-[#10141c] px-3 py-1.5 text-lg font-bold text-slate-100 sm:w-52"
-                />
-              </div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <PokemonSprite
+                species={selectedSpecies}
+                typeChart={data.typeChart}
+                size="xl"
+              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-end">
+                <div>
+                  <label
+                    htmlFor="pkmn-nickname"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Soprannome ({selectedSpecies.name} #
+                    {String(selectedSpecies.dexNumber).padStart(3, '0')})
+                  </label>
+                  <input
+                    id="pkmn-nickname"
+                    type="text"
+                    value={selectedPokemon.nickname}
+                    onChange={(e) =>
+                      updatePokemon(selectedPokemon.instanceId, {
+                        nickname: e.target.value,
+                      })
+                    }
+                    className="font-display w-full rounded-lg border border-[#303a4f] bg-[#10141c] px-3 py-1.5 text-lg font-bold text-slate-100 sm:w-52"
+                  />
+                </div>
 
               <div>
                 <label
@@ -840,6 +855,7 @@ export function TeamTab({ data }: TeamTabProps) {
                   <TypeBadge key={t} type={t} typeChart={data.typeChart} />
                 ))}
                 <RankBadge rank={selectedPokemon.rank} showTier />
+              </div>
               </div>
             </div>
 
@@ -1538,12 +1554,21 @@ export function TeamTab({ data }: TeamTabProps) {
                             >
                               <div>
                                 <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <div className="font-display text-sm font-bold text-slate-100">
-                                      {pkmn.nickname}
-                                    </div>
-                                    <div className="text-[11px] text-slate-400">
-                                      {sp?.name ?? pkmn.speciesId}
+                                  <div className="flex min-w-0 items-center gap-2.5">
+                                    <PokemonSprite
+                                      species={sp}
+                                      speciesId={pkmn.speciesId}
+                                      name={sp?.name ?? pkmn.nickname}
+                                      typeChart={data.typeChart}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-display truncate text-sm font-bold text-slate-100">
+                                        {pkmn.nickname}
+                                      </div>
+                                      <div className="truncate text-[11px] text-slate-400">
+                                        {sp?.name ?? pkmn.speciesId}
+                                      </div>
                                     </div>
                                   </div>
                                   <RankBadge rank={pkmn.rank} />

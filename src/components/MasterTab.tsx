@@ -28,6 +28,7 @@ import type {
   WildArchetype,
 } from '../types';
 import { DotTrack } from './DotTrack';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { SpeciesPicker } from './SpeciesPicker';
 import { TypeBadge } from './TypeBadge';
@@ -324,27 +325,34 @@ export function MasterTab({ data }: MasterTabProps) {
             className="space-y-4 rounded-2xl border border-[#283142] bg-[#151922] p-5 lg:col-span-7"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#283142] pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-display text-xl font-bold text-slate-100">
-                    {preview.nickname}
-                  </h2>
-                  {preview.isAlpha && (
-                    <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-200">
-                      ALFA
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {previewSpecies.types.map((t) => (
-                    <TypeBadge
-                      key={t}
-                      type={t}
-                      typeChart={data.typeChart}
-                      size="sm"
-                    />
-                  ))}
-                  <RankBadge rank={preview.rank} showTier />
+              <div className="flex min-w-0 items-center gap-3">
+                <PokemonSprite
+                  species={previewSpecies}
+                  typeChart={data.typeChart}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display truncate text-xl font-bold text-slate-100">
+                      {preview.nickname}
+                    </h2>
+                    {preview.isAlpha && (
+                      <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-200">
+                        ALFA
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {previewSpecies.types.map((t) => (
+                      <TypeBadge
+                        key={t}
+                        type={t}
+                        typeChart={data.typeChart}
+                        size="sm"
+                      />
+                    ))}
+                    <RankBadge rank={preview.rank} showTier />
+                  </div>
                 </div>
               </div>
 
@@ -525,19 +533,26 @@ export function MasterTab({ data }: MasterTabProps) {
                   className="flex flex-col justify-between gap-3 rounded-xl border border-[#283142] bg-[#10141c] p-3.5"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-display text-sm font-bold text-slate-100">
-                        {wild.nickname}
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {sp.types.map((t) => (
-                          <TypeBadge
-                            key={t}
-                            type={t}
-                            typeChart={data.typeChart}
-                            size="sm"
-                          />
-                        ))}
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <PokemonSprite
+                        species={sp}
+                        typeChart={data.typeChart}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-display truncate text-sm font-bold text-slate-100">
+                          {wild.nickname}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {sp.types.map((t) => (
+                            <TypeBadge
+                              key={t}
+                              type={t}
+                              typeChart={data.typeChart}
+                              size="sm"
+                            />
+                          ))}
+                        </div>
                       </div>
                     </div>
                     <RankBadge rank={wild.rank} />
@@ -631,8 +646,15 @@ export function MasterTab({ data }: MasterTabProps) {
                           key={pkmn.instanceId}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#202736] bg-[#151922] px-2.5 py-1.5 text-xs"
                         >
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-slate-100">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <PokemonSprite
+                              species={sp}
+                              speciesId={pkmn.speciesId}
+                              name={sp?.name ?? pkmn.nickname}
+                              typeChart={data.typeChart}
+                              size="xs"
+                            />
+                            <span className="truncate font-semibold text-slate-100">
                               {pkmn.nickname}
                             </span>
                             <RankBadge rank={pkmn.rank} />

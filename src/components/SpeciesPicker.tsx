@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo, useState } from 'react';
 import { RotateCcw, Search } from 'lucide-react';
 import { RANK_CONFIGS, RANK_ORDER } from '../engine';
 import type { PokemonSpecies, PokemonType, RankId, TypeChart } from '../types';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { TypeBadge } from './TypeBadge';
 
@@ -93,15 +94,22 @@ export function SpeciesPicker({
       </div>
 
       {selectedSpecies && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e5484d]/50 bg-[#10141c] px-3 py-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-mono-num text-xs text-slate-400">
-                #{String(selectedSpecies.dexNumber).padStart(3, '0')}
-              </span>
-              <span className="font-display truncate text-sm font-bold text-slate-100">
-                {selectedSpecies.name}
-              </span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#e5484d]/50 bg-[#10141c] px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <PokemonSprite
+              species={selectedSpecies}
+              typeChart={typeChart}
+              size="sm"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-mono-num text-xs text-slate-400">
+                  #{String(selectedSpecies.dexNumber).padStart(3, '0')}
+                </span>
+                <span className="font-display truncate text-sm font-bold text-slate-100">
+                  {selectedSpecies.name}
+                </span>
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -219,14 +227,21 @@ export function SpeciesPicker({
                       : 'border-[#202736] bg-[#151922] hover:border-[#39465e] hover:bg-[#191f2a]'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-num text-[11px] text-slate-400">
-                        #{String(sp.dexNumber).padStart(3, '0')}
-                      </span>
-                      <span className="font-display truncate text-xs font-bold text-slate-100 sm:text-sm">
-                        {sp.name}
-                      </span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <PokemonSprite
+                      species={sp}
+                      typeChart={typeChart}
+                      size="xs"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-num text-[11px] text-slate-400">
+                          #{String(sp.dexNumber).padStart(3, '0')}
+                        </span>
+                        <span className="font-display truncate text-xs font-bold text-slate-100 sm:text-sm">
+                          {sp.name}
+                        </span>
+                      </div>
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1">

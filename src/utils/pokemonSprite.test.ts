@@ -1,0 +1,277 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import pokedexData from '../../public/data/pokedex.json';
+import type { PokemonSpecies } from '../types';
+import {
+  POKEAPI_HOME_SPRITE_BASE,
+  POKEAPI_PIXEL_SPRITE_BASE,
+  SPRITE_CACHE_MISS_TOKEN,
+  SPRITE_CACHE_STORAGE_KEY,
+  clearPokemonSpriteCache,
+  fetchPokemonFormSprite,
+  getCachedFormSprite,
+  getPokemonFallbackInitials,
+  normalizePokeApiFormSlug,
+  resolvePokemonSpriteSync,
+} from './pokemonSprite';
+
+describe('pokemonSprite resolution, form mapping, cache & fallback chain', () => {
+  beforeEach(() => {
+    clearPokemonSpriteCache();
+  });
+
+  it('resolves base species synchronously to pixel and HOME fallback URLs without async lookup', () => {
+    const pikachu = resolvePokemonSpriteSync({
+      dexNumber: 25,
+      id: 'pikachu',
+      name: 'Pikachu',
+    });
+
+    expect(pikachu.formSlug).toBeNull();
+    expect(pikachu.needsAsyncLookup).toBe(false);
+    expect(pikachu.baseDexNumber).toBe(25);
+    expect(pikachu.urls).toEqual([
+      `${POKEAPI_PIXEL_SPRITE_BASE}/25.png`,
+      `${POKEAPI_HOME_SPRITE_BASE}/25.png`,
+    ]);
+
+    // Hyphenated base species must stay base species (no false-positive form lookup)
+    for (const base of [
+      { dexNumber: 250, id: 'ho-oh', name: 'Ho-oh' },
+      { dexNumber: 474, id: 'porygon-z', name: 'Porygon-Z' },
+      { dexNumber: 122, id: 'mr-mime', name: 'Mr. Mime' },
+      { dexNumber: 1002, id: 'chien-pao', name: 'Chien-Pao' },
+    ]) {
+      const res = resolvePokemonSpriteSync(base);
+      expect(res.formSlug).toBeNull();
+      expect(res.needsAsyncLookup).toBe(false);
+      expect(res.urls[0]).toBe(`${POKEAPI_PIXEL_SPRITE_BASE}/${base.dexNumber}.png`);
+    }
+  });
+
+  it('normalizes Mega, Alola, Galar, Hisui, Paldea, Gigamax and Italian Pokérole form slugs', () => {
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 6,
+        id: 'mega-charizard-x',
+        name: 'Mega-Charizard X',
+      }),
+    ).toBe('charizard-mega-x');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 6,
+        name: 'Charizard',
+        form: 'Mega Y',
+      }),
+    ).toBe('charizard-mega-y');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 37,
+        id: 'vulpix-alola',
+        name: 'Vulpix (Alola)',
+      }),
+    ).toBe('vulpix-alola');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 83,
+        id: 'farfetchd-galar',
+        name: "Farfetch'd (Galar)",
+      }),
+    ).toBe('farfetchd-galar');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 58,
+        id: 'growlithe-hisui',
+        name: 'Growlithe (Hisui)',
+      }),
+    ).toBe('growlithe-hisui');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 194,
+        id: 'wooper-paldea',
+        name: 'Wooper (Paldea)',
+      }),
+    ).toBe('wooper-paldea');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 94,
+        name: 'Gengar',
+        form: 'Gigamax',
+      }),
+    ).toBe('gengar-gmax');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 479,
+        id: 'rotom-calore',
+        name: 'Rotom Calore',
+      }),
+    ).toBe('rotom-heat');
+
+    expect(
+      normalizePokeApiFormSlug({
+        dexNumber: 1017,
+        id: 'ogerpon-grass-fire',
+        name: 'Ogerpon (Grass/Fire)',
+      }),
+    ).toBe('ogerpon-hearthflame-mask');
+  });
+
+  it('builds complete fallback URL chain (form sprite -> form HOME -> base pixel -> base HOME) for static forms', () => {
+    const megaCharX = resolvePokemonSpriteSync({
+      dexNumber: 6,
+      id: 'mega-charizard-x',
+      name: 'Mega-Charizard X',
+    });
+
+    expect(megaCharX.formSlug).toBe('charizard-mega-x');
+    expect(megaCharX.needsAsyncLookup).toBe(false);
+    expect(megaCharX.urls).toEqual([
+      `${POKEAPI_PIXEL_SPRITE_BASE}/10034.png`,
+      `${POKEAPI_HOME_SPRITE_BASE}/10034.png`,
+      `${POKEAPI_PIXEL_SPRITE_BASE}/6.png`,
+      `${POKEAPI_HOME_SPRITE_BASE}/6.png`,
+    ]);
+
+    const alolanSandshrew = resolvePokemonSpriteSync({
+      dexNumber: 27,
+      id: 'sandshrew-alola',
+      name: 'Sandshrew (Alola)',
+    });
+    expect(alolanSandshrew.urls[0]).toBe(`${POKEAPI_PIXEL_SPRITE_BASE}/10101.png`);
+    expect(alolanSandshrew.urls[2]).toBe(`${POKEAPI_PIXEL_SPRITE_BASE}/27.png`);
+  });
+
+  it('performs Tier-2 PokéAPI lookup for unmapped forms, caches in memory/localStorage, and avoids duplicate requests', async () => {
+    const fakeStorage = new Map<string, string>();
+    const storageStub: Storage = {
+      get length() {
+        return fakeStorage.size;
+      },
+      clear: () => fakeStorage.clear(),
+      getItem: (k: string) => fakeStorage.get(k) ?? null,
+      key: (i: number) => Array.from(fakeStorage.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        fakeStorage.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        fakeStorage.set(k, v);
+      },
+    };
+    vi.stubGlobal('localStorage', storageStub);
+    clearPokemonSpriteCache();
+
+    const target = {
+      dexNumber: 25,
+      id: 'pikachu-rock-star',
+      name: 'Pikachu',
+      form: 'Rock Star',
+    };
+
+    const initialSync = resolvePokemonSpriteSync(target);
+    expect(initialSync.formSlug).toBe('pikachu-rock-star');
+    expect(initialSync.needsAsyncLookup).toBe(true);
+    expect(initialSync.urls[0]).toBe(`${POKEAPI_PIXEL_SPRITE_BASE}/25.png`);
+
+    const resolvedUrl = `${POKEAPI_PIXEL_SPRITE_BASE}/10080.png`;
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 10080,
+        sprites: { front_default: resolvedUrl },
+      }),
+    });
+
+    const [firstCall, concurrentCall] = await Promise.all([
+      fetchPokemonFormSprite('pikachu-rock-star', mockFetch as unknown as typeof fetch),
+      fetchPokemonFormSprite('pikachu-rock-star', mockFetch as unknown as typeof fetch),
+    ]);
+
+    expect(firstCall).toBe(resolvedUrl);
+    expect(concurrentCall).toBe(resolvedUrl);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls hit cache without invoking fetch
+    const cachedCall = await fetchPokemonFormSprite(
+      'pikachu-rock-star',
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(cachedCall).toBe(resolvedUrl);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Sync resolution now immediately returns the cached form URL ahead of base fallbacks
+    const afterSync = resolvePokemonSpriteSync(target);
+    expect(afterSync.needsAsyncLookup).toBe(false);
+    expect(afterSync.urls).toEqual([
+      resolvedUrl,
+      `${POKEAPI_PIXEL_SPRITE_BASE}/25.png`,
+      `${POKEAPI_HOME_SPRITE_BASE}/25.png`,
+    ]);
+
+    // Verify persistence in localStorage
+    const persistedJson = JSON.parse(
+      fakeStorage.get(SPRITE_CACHE_STORAGE_KEY) ?? '{}',
+    ) as Record<string, string>;
+    expect(persistedJson['pikachu-rock-star']).toBe(resolvedUrl);
+
+    vi.unstubAllGlobals();
+  });
+
+  it('negatively caches 404 unmapped forms so failed lookups fall back cleanly to base sprite without refetching', async () => {
+    const mock404Fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    });
+
+    const first = await fetchPokemonFormSprite(
+      'bulbasaur-nonexistent-form',
+      mock404Fetch as unknown as typeof fetch,
+    );
+    expect(first).toBeNull();
+    expect(getCachedFormSprite('bulbasaur-nonexistent-form')).toBe(
+      SPRITE_CACHE_MISS_TOKEN,
+    );
+
+    const second = await fetchPokemonFormSprite(
+      'bulbasaur-nonexistent-form',
+      mock404Fetch as unknown as typeof fetch,
+    );
+    expect(second).toBeNull();
+    expect(mock404Fetch).toHaveBeenCalledTimes(1);
+
+    const syncAfterMiss = resolvePokemonSpriteSync({
+      dexNumber: 1,
+      id: 'bulbasaur-nonexistent-form',
+      name: 'Bulbasaur',
+    });
+    expect(syncAfterMiss.needsAsyncLookup).toBe(false);
+    expect(syncAfterMiss.urls).toEqual([
+      `${POKEAPI_PIXEL_SPRITE_BASE}/1.png`,
+      `${POKEAPI_HOME_SPRITE_BASE}/1.png`,
+    ]);
+  });
+
+  it('computes clean fallback monograms and resolves valid URL chains for every species in pokedex.json', () => {
+    expect(getPokemonFallbackInitials('Bulbasaur')).toBe('BU');
+    expect(getPokemonFallbackInitials('Mega-Charizard X')).toBe('CX');
+    expect(getPokemonFallbackInitials('Mr. Mime (Galar)')).toBe('MM');
+    expect(getPokemonFallbackInitials('')).toBe('?');
+
+    const pokedex = pokedexData as unknown as PokemonSpecies[];
+    expect(pokedex.length).toBeGreaterThan(1000);
+
+    for (const sp of pokedex) {
+      const res = resolvePokemonSpriteSync(sp);
+      expect(res.urls.length).toBeGreaterThanOrEqual(2);
+      expect(res.baseDexNumber).toBeGreaterThan(0);
+      expect(res.needsAsyncLookup).toBe(false);
+    }
+  });
+});

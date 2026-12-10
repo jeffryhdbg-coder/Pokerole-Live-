@@ -65,6 +65,7 @@ import type {
 } from '../types';
 import { DiceTray } from './DiceTray';
 import { PlayerArenaView, type PlayerCombatantGroup } from './PlayerArenaView';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { TypeBadge } from './TypeBadge';
 
@@ -1195,21 +1196,28 @@ export function ArenaTab({ data }: ArenaTabProps) {
 
         {pkmn && sp && derived ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-lg font-bold text-slate-100">
-                  {pkmn.nickname}
-                </h2>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  {sp.types.map((t) => (
-                    <TypeBadge
-                      key={t}
-                      type={t}
-                      typeChart={data.typeChart}
-                      size="sm"
-                    />
-                  ))}
-                  <RankBadge rank={pkmn.rank} />
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <PokemonSprite
+                  species={sp}
+                  typeChart={data.typeChart}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <h2 className="font-display truncate text-lg font-bold text-slate-100">
+                    {pkmn.nickname}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {sp.types.map((t) => (
+                      <TypeBadge
+                        key={t}
+                        type={t}
+                        typeChart={data.typeChart}
+                        size="sm"
+                      />
+                    ))}
+                    <RankBadge rank={pkmn.rank} />
+                  </div>
                 </div>
               </div>
 

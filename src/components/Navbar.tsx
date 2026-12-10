@@ -187,7 +187,7 @@ export function Navbar() {
               Pokérole 3.0
             </span>
             <span className="block text-[11px] text-slate-400">
-              Companion GdR
+              Companion GdR • alpha-4.S
             </span>
           </div>
         </div>

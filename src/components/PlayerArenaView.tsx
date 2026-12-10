@@ -39,6 +39,7 @@ import type {
   WeatherId,
 } from '../types';
 import { DiceTray } from './DiceTray';
+import { PokemonSprite } from './PokemonSprite';
 import { RankBadge } from './RankBadge';
 import { TypeBadge } from './TypeBadge';
 
@@ -180,18 +181,27 @@ function HudCard({
         </span>
         <RankBadge rank={pokemon.rank} />
       </div>
-      <h2 className="font-display mt-1 truncate text-lg font-bold text-slate-100">
-        {pokemon.nickname}
-        {pokemon.isWild && (
-          <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
-            Selvatico
-          </span>
-        )}
-      </h2>
-      <div className="mt-1 flex flex-wrap gap-1">
-        {species.types.map((t) => (
-          <TypeBadge key={t} type={t} typeChart={data.typeChart} size="sm" />
-        ))}
+      <div className="mt-1.5 flex items-center gap-3">
+        <PokemonSprite
+          species={species}
+          typeChart={data.typeChart}
+          size="lg"
+        />
+        <div className="min-w-0 flex-1">
+          <h2 className="font-display truncate text-lg font-bold text-slate-100">
+            {pokemon.nickname}
+            {pokemon.isWild && (
+              <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
+                Selvatico
+              </span>
+            )}
+          </h2>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {species.types.map((t) => (
+              <TypeBadge key={t} type={t} typeChart={data.typeChart} size="sm" />
+            ))}
+          </div>
+        </div>
       </div>
 
       <div className="mt-3">
@@ -588,21 +598,31 @@ export function PlayerArenaView(p: PlayerArenaViewProps) {
                         teamSide === 'attacker'
                           ? p.attackerRefId
                           : p.defenderRefId;
+                      const sp = p.data.speciesMap[it.pokemon.speciesId];
                       return (
                         <li key={it.refId}>
                           <button
                             type="button"
                             aria-pressed={current === it.refId}
                             onClick={() => p.onSelectCombatant(teamSide, it.refId)}
-                            className={`min-h-12 w-full truncate rounded-lg border px-2 text-left text-sm font-semibold ${
+                            className={`flex min-h-12 w-full items-center gap-2 rounded-lg border px-2 py-1 text-left text-sm font-semibold ${
                               current === it.refId
                                 ? 'border-emerald-400 bg-emerald-500/15 text-emerald-100'
                                 : 'border-[#303a4f] bg-[#10141c] text-slate-200'
                             }`}
                           >
-                            {it.pokemon.nickname}
-                            <span className="block text-[10px] font-normal text-slate-400">
-                              {RANK_CONFIGS[it.pokemon.rank].nameIt}
+                            <PokemonSprite
+                              species={sp}
+                              speciesId={it.pokemon.speciesId}
+                              name={sp?.name ?? it.pokemon.nickname}
+                              typeChart={p.data.typeChart}
+                              size="xs"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {it.pokemon.nickname}
+                              <span className="block truncate text-[10px] font-normal text-slate-400">
+                                {RANK_CONFIGS[it.pokemon.rank].nameIt}
+                              </span>
                             </span>
                           </button>
                         </li>
