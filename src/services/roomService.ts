@@ -1,5 +1,4 @@
 import {
-  deleteField,
   getDoc,
   onSnapshot,
   runTransaction,
@@ -19,6 +18,7 @@ import type {
 import { db, getRoomDocRef } from './firebase';
 import {
   applyPokemonPatchInRoomDoc,
+  createEmptyArenaState,
   createEmptyLiveBattle,
   generatePatchId,
   generateRoomCode,
@@ -62,15 +62,15 @@ export function formatFirestoreError(err: unknown): string {
   return 'Errore imprevisto durante la sincronizzazione con Firebase.';
 }
 
+/**
+ * Crea una Stanza Live sempre PULITA: nessun dato locale (squadra, selvatici,
+ * Arena, log) viene copiato nel documento Firestore.
+ */
 export async function createLiveRoom(params: {
   hostId: string;
   trainerName: string;
   trainerRank: RankId;
-  team: PokemonInstance[];
-  wildRoster: PokemonInstance[];
   defenseMode: DefenseRuleMode;
-  weather: WeatherId;
-  arena: ArenaState;
 }): Promise<{ roomCode: string; roomDoc: RoomDocument }> {
   const now = Date.now();
   const patchId = generatePatchId();
@@ -90,68 +90,92 @@ export async function createLiveRoom(params: {
     throw new Error('Impossibile generare un codice stanza univoco. Riprova.');
   }
 
-  const hostEntry: RoomPlayerEntry = {
-    playerId: params.hostId,
-    trainerName: cleanName,
-    trainerRank: params.trainerRank,
-    role: 'master',
-    team: params.team,
-    joinedAt: now,
-    updatedAt: now,
-    lastPatchId: patchId,
-  };
-
-  const localTeamMatch = params.team.find(
-    (p) => p.instanceId === params.arena.attackerId,
-  );
-  const attackerFallback = localTeamMatch ?? params.team[0] ?? null;
-
-  const wildDefMatch = params.wildRoster.find(
-    (w) => w.instanceId === params.arena.defenderId,
-  );
-  const teamDefMatch = params.team.find(
-    (p) => p.instanceId === params.arena.defenderId,
-  );
-  const defenderRef = wildDefMatch
-    ? makeCombatantRef('wild', wildDefMatch.instanceId)
-    : teamDefMatch
-      ? makeCombatantRef(params.hostId, teamDefMatch.instanceId)
-      : params.wildRoster[0]
-        ? makeCombatantRef('wild', params.wildRoster[0].instanceId)
-        : null;
-
-  const roomDoc: RoomDocument = {
+  const roomDoc = buildFreshRoomDocument({
     roomCode: chosenCode,
     hostId: params.hostId,
-    createdAt: now,
-    updatedAt: now,
+    trainerName: cleanName,
+    trainerRank: params.trainerRank,
     defenseMode: params.defenseMode,
-    weather: params.weather,
-    arena: {
-      ...params.arena,
-      attackerId: attackerFallback
-        ? makeCombatantRef(params.hostId, attackerFallback.instanceId)
-        : null,
-      defenderId: defenderRef,
-    },
-    wildRoster: params.wildRoster,
-    players: {
-      [params.hostId]: hostEntry,
-    },
-    liveBattle: createEmptyLiveBattle(now),
-  };
+    patchId,
+    now,
+  });
 
   await setDoc(getRoomDocRef(chosenCode), stripUndefined(roomDoc));
   return { roomCode: chosenCode, roomDoc };
 }
 
+/** Costruisce il documento di una stanza appena creata (funzione pura, testabile). */
+export function buildFreshRoomDocument(params: {
+  roomCode: string;
+  hostId: string;
+  trainerName: string;
+  trainerRank: RankId;
+  defenseMode: DefenseRuleMode;
+  patchId: string;
+  now: number;
+}): RoomDocument {
+  const hostEntry: RoomPlayerEntry = {
+    playerId: params.hostId,
+    trainerName: params.trainerName,
+    trainerRank: params.trainerRank,
+    role: 'master',
+    team: [],
+    joinedAt: params.now,
+    updatedAt: params.now,
+    lastPatchId: params.patchId,
+  };
+  const weather: WeatherId = 'none';
+  return {
+    roomCode: params.roomCode,
+    hostId: params.hostId,
+    createdAt: params.now,
+    updatedAt: params.now,
+    defenseMode: params.defenseMode,
+    weather,
+    arena: createEmptyArenaState(),
+    wildRoster: [],
+    players: { [params.hostId]: hostEntry },
+    liveBattle: createEmptyLiveBattle(params.now),
+  };
+}
+
+/**
+ * Trova la voce giocatore da riutilizzare: prima per playerId, poi (profilo
+ * ritrovato) per stesso nome allenatore, ignorando maiuscole/spazi.
+ */
+export function findExistingPlayerEntry(
+  doc: RoomDocument,
+  playerId: string,
+  trainerName: string,
+): RoomPlayerEntry | null {
+  const players = doc.players ?? {};
+  if (players[playerId]) return players[playerId];
+  const wanted = trainerName.trim().toLowerCase();
+  if (!wanted) return null;
+  return (
+    Object.values(players).find(
+      (e) => e.trainerName.trim().toLowerCase() === wanted,
+    ) ?? null
+  );
+}
+
+/**
+ * Entra in una stanza esistente SENZA sovrascrivere i dati salvati: la squadra
+ * del giocatore è quella già presente su Firestore (vuota per i nuovi arrivati).
+ * Se il giocatore rientra con lo stesso nome ma un altro playerId, ne adotta la
+ * voce esistente (e il relativo playerId).
+ */
 export async function joinLiveRoom(params: {
   roomCode: string;
   playerId: string;
   trainerName: string;
   trainerRank: RankId;
-  team: PokemonInstance[];
-}): Promise<{ roomCode: string; role: RoomRole; roomDoc: RoomDocument }> {
+}): Promise<{
+  roomCode: string;
+  role: RoomRole;
+  roomDoc: RoomDocument;
+  playerId: string;
+}> {
   const code = normalizeRoomCode(params.roomCode);
   if (!isValidRoomCode(code)) {
     throw new Error(
@@ -166,55 +190,90 @@ export async function joinLiveRoom(params: {
   }
 
   const existingDoc = snap.data() as RoomDocument;
-  const existingEntry = existingDoc.players?.[params.playerId];
+  const cleanName = params.trainerName.trim() || 'Allenatore';
+  const existingEntry = findExistingPlayerEntry(
+    existingDoc,
+    params.playerId,
+    cleanName,
+  );
+  const effectiveId = existingEntry?.playerId ?? params.playerId;
   const role: RoomRole =
-    existingDoc.hostId === params.playerId || existingEntry?.role === 'master'
+    existingDoc.hostId === effectiveId || existingEntry?.role === 'master'
       ? 'master'
       : 'player';
 
   const now = Date.now();
-  const cleanName = params.trainerName.trim() || 'Allenatore';
+  const patchId = generatePatchId();
+
+  if (existingEntry) {
+    // Voce già salvata: si aggiornano solo i metadati, mai la squadra.
+    await updateDoc(
+      ref,
+      stripUndefined({
+        [`players.${effectiveId}.updatedAt`]: now,
+        [`players.${effectiveId}.lastPatchId`]: patchId,
+        updatedAt: now,
+      }),
+    );
+    const merged: RoomPlayerEntry = {
+      ...existingEntry,
+      updatedAt: now,
+      lastPatchId: patchId,
+    };
+    return {
+      roomCode: code,
+      role,
+      playerId: effectiveId,
+      roomDoc: {
+        ...existingDoc,
+        updatedAt: now,
+        players: { ...(existingDoc.players ?? {}), [effectiveId]: merged },
+      },
+    };
+  }
+
   const entry: RoomPlayerEntry = {
-    playerId: params.playerId,
+    playerId: effectiveId,
     trainerName: cleanName,
     trainerRank: params.trainerRank,
     role,
-    team: params.team,
-    joinedAt: existingEntry?.joinedAt ?? now,
+    team: [],
+    joinedAt: now,
     updatedAt: now,
-    lastPatchId: generatePatchId(),
+    lastPatchId: patchId,
   };
 
-  // Partial update of players.{playerId} prevents overwriting other participants
+  // Aggiornamento parziale di players.{playerId}: non tocca gli altri partecipanti
   await updateDoc(
     ref,
     stripUndefined({
-      [`players.${params.playerId}`]: entry,
+      [`players.${effectiveId}`]: entry,
       updatedAt: now,
     }),
   );
 
-  const mergedDoc: RoomDocument = {
-    ...existingDoc,
-    updatedAt: now,
-    players: {
-      ...(existingDoc.players ?? {}),
-      [params.playerId]: entry,
+  return {
+    roomCode: code,
+    role,
+    playerId: effectiveId,
+    roomDoc: {
+      ...existingDoc,
+      updatedAt: now,
+      players: { ...(existingDoc.players ?? {}), [effectiveId]: entry },
     },
   };
-
-  return { roomCode: code, role, roomDoc: mergedDoc };
 }
 
+/**
+ * Uscire da una stanza disconnette solo il client: i dati su Firestore
+ * (squadre, selvatici, Arena, log) restano intatti per i prossimi accessi.
+ */
 export async function leaveLiveRoom(
-  roomCode: string,
-  playerId: string,
+  _roomCode: string,
+  _playerId: string,
 ): Promise<void> {
-  const ref = getRoomDocRef(normalizeRoomCode(roomCode));
-  await updateDoc(ref, {
-    [`players.${playerId}`]: deleteField(),
-    updatedAt: Date.now(),
-  });
+  void _roomCode;
+  void _playerId;
 }
 
 export function subscribeToRoom(

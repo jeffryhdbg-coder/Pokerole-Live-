@@ -357,3 +357,19 @@ export function applyPokemonPatchInRoomDoc(
 
   return null;
 }
+
+/** Arena vuota: nessun combattente attivo, log vuoto, modificatori azzerati. */
+export function createEmptyArenaState(): ArenaState {
+  return {
+    attackerId: null,
+    defenderId: null,
+    round: 1,
+    attackerActionNumber: 1,
+    defenderActionNumber: 1,
+    attackerModifiers: {},
+    defenderModifiers: {},
+    attackerModifierChannels: {},
+    defenderModifierChannels: {},
+    combatLog: [],
+  };
+}

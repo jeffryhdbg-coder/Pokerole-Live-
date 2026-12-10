@@ -13,7 +13,8 @@ import {
   stripUndefined,
   type RoomDocument,
 } from './roomHelpers';
-import { useGameStore } from '../store/useGameStore';
+import { buildFreshRoomDocument, findExistingPlayerEntry } from './roomService';
+import { selectPersistedState, useGameStore } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
 import type { PokemonInstance } from '../types';
 
@@ -243,5 +244,92 @@ describe('Live Room Helpers & Conflict-Free Sync', () => {
     expect(updatedTeam[0].currentHp).toBe(initialTeam[0].currentHp - 1);
 
     useGameStore.getState().resetToDefaults();
+  });
+
+  it('createRoom builds a clean room: no team, wilds, arena combatants or log inherited', () => {
+    const doc = buildFreshRoomDocument({
+      roomCode: 'PIKA-4821',
+      hostId: 'host-1',
+      trainerName: 'Oak',
+      trainerRank: 'rookie',
+      defenseMode: 'videogame',
+      patchId: 'p1',
+      now: 1000,
+    });
+    expect(doc.wildRoster).toEqual([]);
+    expect(doc.players['host-1'].team).toEqual([]);
+    expect(doc.players['host-1'].role).toBe('master');
+    expect(doc.arena.attackerId).toBeNull();
+    expect(doc.arena.defenderId).toBeNull();
+    expect(doc.arena.combatLog).toEqual([]);
+    expect(doc.weather).toBe('none');
+    expect(Object.keys(doc.players)).toEqual(['host-1']);
+  });
+
+  it('joinRoom reuses the saved player entry (by id or same name) without replacing its team', () => {
+    const saved = makeDummyPokemon('saved-1', 'Saved', 4);
+    const doc = buildFreshRoomDocument({
+      roomCode: 'PIKA-4821',
+      hostId: 'host-1',
+      trainerName: 'Oak',
+      trainerRank: 'rookie',
+      defenseMode: 'videogame',
+      patchId: 'p1',
+      now: 1000,
+    });
+    doc.players['p-old'] = {
+      playerId: 'p-old',
+      trainerName: 'Ash',
+      trainerRank: 'rookie',
+      role: 'player',
+      team: [saved],
+      joinedAt: 1,
+      updatedAt: 1,
+      lastPatchId: 'x',
+    };
+    expect(findExistingPlayerEntry(doc, 'p-old', 'qualunque')?.team).toEqual([saved]);
+    const byName = findExistingPlayerEntry(doc, 'p-new', '  ash ');
+    expect(byName?.playerId).toBe('p-old');
+    expect(byName?.team[0].instanceId).toBe('saved-1');
+    expect(findExistingPlayerEntry(doc, 'p-new', 'Misty')).toBeNull();
+  });
+
+  it('live session swaps team/trainer in memory but localStorage keeps the local session', () => {
+    const game = useGameStore.getState();
+    game.resetToDefaults();
+    const localTeam = useGameStore.getState().team;
+    const localName = useGameStore.getState().trainer.name;
+    const roomMon = makeDummyPokemon('room-1', 'RoomMon');
+
+    useGameStore.getState().enterLiveSession({
+      team: [roomMon],
+      trainerName: 'Nome Stanza',
+      trainerRank: 'rookie',
+    });
+    let s = useGameStore.getState();
+    expect(s.team).toEqual([roomMon]);
+    expect(s.trainer.name).toBe('Nome Stanza');
+
+    const persisted = selectPersistedState(s);
+    expect(persisted.team).toEqual(localTeam);
+    expect(persisted.trainer.name).toBe(localName);
+
+    useGameStore.getState().exitLiveSession();
+    s = useGameStore.getState();
+    expect(s.team).toEqual(localTeam);
+    expect(s.trainer.name).toBe(localName);
+    expect(s.liveBackup).toBeNull();
+  });
+
+  it('resetLocalSession clears local data and returns to role selection', () => {
+    useGameStore.getState().setUiRole('player');
+    useGameStore.getState().resetLocalSession();
+    const s = useGameStore.getState();
+    expect(s.team).toEqual([]);
+    expect(s.wildRoster).toEqual([]);
+    expect(s.arena.combatLog).toEqual([]);
+    expect(s.arena.attackerId).toBeNull();
+    expect(s.uiRole).toBeNull();
+    s.resetToDefaults();
   });
 });

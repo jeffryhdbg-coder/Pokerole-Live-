@@ -16,6 +16,13 @@ import type {
 export type AppTab = 'team' | 'arena' | 'master';
 export type UiRole = 'player' | 'master';
 
+/** Copia in memoria della sessione locale mentre si è dentro una Stanza Live. */
+export interface LiveSessionBackup {
+  team: PokemonInstance[];
+  selectedTeamId: string | null;
+  trainer: Trainer;
+}
+
 function createInitialTrainer(): Trainer {
   return {
     name: 'Alex',
@@ -171,6 +178,7 @@ interface GameStoreState {
   activeTab: AppTab;
   uiRole: UiRole | null;
   roomDialogOpen: boolean;
+  liveBackup: LiveSessionBackup | null;
   defenseMode: DefenseRuleMode;
   weather: WeatherId;
   trainer: Trainer;
@@ -182,6 +190,13 @@ interface GameStoreState {
   setActiveTab: (tab: AppTab) => void;
   setUiRole: (role: UiRole) => void;
   setRoomDialogOpen: (open: boolean) => void;
+  enterLiveSession: (params: {
+    team: PokemonInstance[];
+    trainerName: string;
+    trainerRank: Trainer['rank'];
+  }) => void;
+  exitLiveSession: () => void;
+  resetLocalSession: () => void;
   setDefenseMode: (mode: DefenseRuleMode) => void;
   setWeather: (weather: WeatherId) => void;
   updateTrainer: (patch: Partial<Trainer>) => void;
@@ -236,12 +251,29 @@ interface GameStoreState {
   resetToDefaults: () => void;
 }
 
+export function selectPersistedState(state: GameStoreState) {
+  return {
+    activeTab: state.activeTab,
+    uiRole: state.uiRole,
+    defenseMode: state.defenseMode,
+    weather: state.weather,
+    trainer: state.liveBackup?.trainer ?? state.trainer,
+    team: state.liveBackup?.team ?? state.team,
+    selectedTeamId: state.liveBackup
+      ? state.liveBackup.selectedTeamId
+      : state.selectedTeamId,
+    wildRoster: state.wildRoster,
+    arena: state.arena,
+  };
+}
+
 export const useGameStore = create<GameStoreState>()(
   persist(
     (set, get) => ({
       activeTab: 'team',
       uiRole: null,
       roomDialogOpen: false,
+      liveBackup: null,
       defenseMode: 'videogame',
       weather: 'none',
       trainer: createInitialTrainer(),
@@ -260,6 +292,62 @@ export const useGameStore = create<GameStoreState>()(
               : state.activeTab,
         })),
       setRoomDialogOpen: (open) => set({ roomDialogOpen: open }),
+
+      // Isolamento Stanza Live: la squadra/profilo locali vengono messi da parte
+      // (e restano quelli salvati in localStorage); dentro la stanza si vede
+      // solo lo stato presente su Firestore.
+      enterLiveSession: ({ team, trainerName, trainerRank }) =>
+        set((state) => ({
+          liveBackup: state.liveBackup ?? {
+            team: state.team,
+            selectedTeamId: state.selectedTeamId,
+            trainer: state.trainer,
+          },
+          team,
+          selectedTeamId: team[0]?.instanceId ?? null,
+          trainer: {
+            ...(state.liveBackup?.trainer ?? state.trainer),
+            name: trainerName,
+            rank: trainerRank,
+          },
+        })),
+
+      exitLiveSession: () =>
+        set((state) =>
+          state.liveBackup
+            ? {
+                team: state.liveBackup.team,
+                selectedTeamId: state.liveBackup.selectedTeamId,
+                trainer: state.liveBackup.trainer,
+                liveBackup: null,
+              }
+            : {},
+        ),
+
+      resetLocalSession: () =>
+        set({
+          activeTab: 'team',
+          uiRole: null,
+          liveBackup: null,
+          defenseMode: 'videogame',
+          weather: 'none',
+          trainer: createInitialTrainer(),
+          team: [],
+          selectedTeamId: null,
+          wildRoster: [],
+          arena: {
+            attackerId: null,
+            defenderId: null,
+            round: 1,
+            attackerActionNumber: 1,
+            defenderActionNumber: 1,
+            attackerModifiers: {},
+            defenderModifiers: {},
+            attackerModifierChannels: {},
+            defenderModifierChannels: {},
+            combatLog: [],
+          },
+        }),
       setDefenseMode: (mode) => set({ defenseMode: mode }),
       setWeather: (weather) => set({ weather }),
       updateTrainer: (patch) =>
@@ -551,8 +639,8 @@ export const useGameStore = create<GameStoreState>()(
           version: 1,
           exportedAt: new Date().toISOString(),
           defenseMode: state.defenseMode,
-          trainer: state.trainer,
-          team: state.team,
+          trainer: state.liveBackup?.trainer ?? state.trainer,
+          team: state.liveBackup?.team ?? state.team,
           wildRoster: state.wildRoster,
         };
         return JSON.stringify(payload, null, 2);
@@ -643,17 +731,7 @@ export const useGameStore = create<GameStoreState>()(
     }),
     {
       name: 'pokerole-3-companion-v1',
-      partialize: (state) => ({
-        activeTab: state.activeTab,
-        uiRole: state.uiRole,
-        defenseMode: state.defenseMode,
-        weather: state.weather,
-        trainer: state.trainer,
-        team: state.team,
-        selectedTeamId: state.selectedTeamId,
-        wildRoster: state.wildRoster,
-        arena: state.arena,
-      }),
+      partialize: selectPersistedState,
     },
   ),
 );

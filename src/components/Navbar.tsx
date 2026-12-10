@@ -7,6 +7,7 @@ import {
   Crown,
   Download,
   Radio,
+  RotateCcw,
   Shield,
   Swords,
   Upload,
@@ -57,6 +58,7 @@ export function Navbar() {
   const copyTimerRef = useRef<number | null>(null);
   const [trainerOpen, setTrainerOpen] = useState(false);
   const [navCopied, setNavCopied] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
   const [toast, setToast] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -104,6 +106,19 @@ export function Navbar() {
     } else {
       showToast('error', 'Impossibile copiare automaticamente il codice.');
     }
+  };
+
+  const handleResetLocal = async () => {
+    if (!resetConfirm) {
+      setResetConfirm(true);
+      window.setTimeout(() => setResetConfirm(false), 5000);
+      return;
+    }
+    setResetConfirm(false);
+    // Disconnette soltanto il client: la Stanza Live su Firestore non viene toccata.
+    await useRoomStore.getState().leaveRoom();
+    useGameStore.getState().resetLocalSession();
+    showToast('success', 'Sessione locale azzerata. Le Stanze Live non sono state toccate.');
   };
 
   const handleExport = () => {
@@ -336,6 +351,21 @@ export function Navbar() {
           >
             <Upload className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
             <span>Importa JSON</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleResetLocal()}
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              resetConfirm
+                ? 'border-red-500 bg-red-500/20 text-red-100'
+                : 'border-[#303a4f] bg-[#1c222e] text-slate-100 hover:bg-[#262f40]'
+            }`}
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-red-400" aria-hidden="true" />
+            <span>
+              {resetConfirm ? 'Conferma reset?' : 'Reset Sessione Locale'}
+            </span>
           </button>
 
           <input

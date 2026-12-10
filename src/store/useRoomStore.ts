@@ -141,6 +141,7 @@ function attachRoomListeners(
     (event) => {
       if (!event.exists || !event.data) {
         teardownSubscriptions();
+        useGameStore.getState().exitLiveSession();
         set({
           status: 'error',
           roomCode: null,
@@ -313,25 +314,20 @@ export const useRoomStore = create<RoomStoreState>()(
         teardownSubscriptions();
         set({ status: 'connecting', errorMessage: null });
 
-        if (trainerNameOverride && trainerNameOverride.trim()) {
-          useGameStore
-            .getState()
-            .updateTrainer({ name: trainerNameOverride.trim() });
-        }
-
         const game = useGameStore.getState();
         const playerId = get().playerId;
+        const hostName =
+          trainerNameOverride?.trim() ||
+          (game.liveBackup?.trainer ?? game.trainer).name;
+        const hostRank = (game.liveBackup?.trainer ?? game.trainer).rank;
 
         try {
+          // La stanza nasce sempre pulita: nessun dato locale viene copiato.
           const { roomCode, roomDoc } = await createLiveRoom({
             hostId: playerId,
-            trainerName: game.trainer.name,
-            trainerRank: game.trainer.rank,
-            team: game.team,
-            wildRoster: game.wildRoster,
+            trainerName: hostName,
+            trainerRank: hostRank,
             defenseMode: game.defenseMode,
-            weather: game.weather,
-            arena: game.arena,
           });
 
           const selfPatch = roomDoc.players[playerId]?.lastPatchId;
@@ -339,6 +335,12 @@ export const useRoomStore = create<RoomStoreState>()(
             pendingPatchIds.add(selfPatch);
             lastAppliedRemotePatchId = selfPatch;
           }
+
+          useGameStore.getState().enterLiveSession({
+            team: roomDoc.players[playerId]?.team ?? [],
+            trainerName: roomDoc.players[playerId]?.trainerName ?? hostName,
+            trainerRank: hostRank,
+          });
 
           set({
             status: 'connected',
@@ -366,31 +368,35 @@ export const useRoomStore = create<RoomStoreState>()(
         teardownSubscriptions();
         set({ status: 'connecting', errorMessage: null });
 
-        if (trainerNameOverride && trainerNameOverride.trim()) {
-          useGameStore
-            .getState()
-            .updateTrainer({ name: trainerNameOverride.trim() });
-        }
-
         const game = useGameStore.getState();
+        const localTrainer = game.liveBackup?.trainer ?? game.trainer;
         const playerId = get().playerId;
 
         try {
-          const { roomCode, role, roomDoc } = await joinLiveRoom({
-            roomCode: rawCode,
-            playerId,
-            trainerName: game.trainer.name,
-            trainerRank: game.trainer.rank,
-            team: game.team,
-          });
+          // Si carica solo lo stato salvato su Firestore: la squadra locale
+          // non viene mai scritta nella stanza.
+          const { roomCode, role, roomDoc, playerId: effectiveId } =
+            await joinLiveRoom({
+              roomCode: rawCode,
+              playerId,
+              trainerName: trainerNameOverride?.trim() || localTrainer.name,
+              trainerRank: localTrainer.rank,
+            });
 
-          const selfPatch = roomDoc.players[playerId]?.lastPatchId;
-          if (selfPatch) {
-            pendingPatchIds.add(selfPatch);
-            lastAppliedRemotePatchId = selfPatch;
+          const self = roomDoc.players[effectiveId];
+          if (self?.lastPatchId) {
+            pendingPatchIds.add(self.lastPatchId);
+            lastAppliedRemotePatchId = self.lastPatchId;
           }
 
+          useGameStore.getState().enterLiveSession({
+            team: self?.team ?? [],
+            trainerName: self?.trainerName ?? localTrainer.name,
+            trainerRank: self?.trainerRank ?? localTrainer.rank,
+          });
+
           set({
+            playerId: effectiveId,
             status: 'connected',
             roomCode,
             role,
@@ -413,7 +419,33 @@ export const useRoomStore = create<RoomStoreState>()(
       },
 
       leaveRoom: async () => {
-        const { roomCode, playerId } = get();
+        const { roomCode, playerId, status } = get();
+
+        // Invia subito eventuali modifiche in attesa alla stanza (non si perdono).
+        if (
+          roomCode &&
+          (status === 'connected' || status === 'reconnecting') &&
+          syncDebounceTimer !== null
+        ) {
+          clearTimeout(syncDebounceTimer);
+          syncDebounceTimer = null;
+          const fresh = useGameStore.getState();
+          const roomState = get();
+          const prev = roomState.roomDoc?.players?.[playerId];
+          await syncPlayerEntry(roomCode, {
+            playerId,
+            trainerName:
+              fresh.trainer.name.trim() ||
+              (roomState.role === 'master' ? 'Master' : 'Allenatore'),
+            trainerRank: fresh.trainer.rank,
+            role: roomState.role ?? 'player',
+            team: fresh.team,
+            joinedAt: prev?.joinedAt ?? Date.now(),
+            updatedAt: Date.now(),
+            lastPatchId: generatePatchId(),
+          }).catch(() => {});
+        }
+
         teardownSubscriptions();
 
         set({
@@ -426,6 +458,9 @@ export const useRoomStore = create<RoomStoreState>()(
           isFromCache: false,
           errorMessage: null,
         });
+
+        // Ripristina la sessione locale (squadra e profilo da localStorage)
+        useGameStore.getState().exitLiveSession();
 
         // Ensure local Arena fallback IDs remain valid offline
         const local = useGameStore.getState();
@@ -449,6 +484,7 @@ export const useRoomStore = create<RoomStoreState>()(
           });
         }
 
+        // I dati della stanza su Firestore restano intatti.
         if (roomCode) {
           await leaveLiveRoom(roomCode, playerId).catch(() => {});
         }
