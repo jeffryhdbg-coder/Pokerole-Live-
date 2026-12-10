@@ -110,6 +110,11 @@ export type PokeBallId =
   | 'dive-ball'
   | 'timer-ball'
   | 'heal-ball'
+  | 'repeat-ball'
+  | 'premier-ball'
+  | 'nest-ball'
+  | 'safari-ball'
+  | 'dynamax-ball'
   | 'master-ball';
 
 export interface StatModifiers {
@@ -144,6 +149,32 @@ export type EntryHazardId =
 
 export type ScreenId = 'reflect' | 'light-screen' | 'aurora-veil';
 
+export type TransformationKind =
+  | 'none'
+  | 'mega'
+  | 'dynamax'
+  | 'gigamax'
+  | 'terastallize';
+
+export interface ActiveTransformation {
+  kind: TransformationKind;
+  roundsRemaining?: number;
+  teraType?: PokemonType;
+  zMoveUsed?: boolean;
+  dynamaxHpBonus?: number;
+  synchroUsed?: boolean;
+}
+
+export type CoverLevel = 'none' | 'quarter' | 'half' | 'threeQuarters' | 'full';
+
+export type EnvChallengeId =
+  | 'none'
+  | 'enchanted-flowers'
+  | 'sewer'
+  | 'dense-jungle'
+  | 'elevated-platforms'
+  | 'sprinklers';
+
 export interface BattlefieldState {
   terrain: TerrainId;
   attackerHazards: EntryHazardId[];
@@ -154,5 +185,12 @@ export interface BattlefieldState {
   defenderChargingMoveId?: string | null;
   attackerMustRecharge?: boolean;
   defenderMustRecharge?: boolean;
+  attackerTransform?: ActiveTransformation;
+  defenderTransform?: ActiveTransformation;
+  attackerCover?: CoverLevel;
+  defenderCover?: CoverLevel;
+  envChallenge?: EnvChallengeId;
+  extraAttackerIds?: string[];
+  extraDefenderIds?: string[];
 }
 

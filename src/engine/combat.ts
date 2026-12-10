@@ -11,13 +11,17 @@ import {
   getEffectivePhysicalAttribute,
   getPainPenalization,
 } from './ranks';
+import { COVER_CONFIGS } from './maneuvers';
 import type {
   ActiveStatus,
+  ActiveTransformation,
   AttributeOrTraitKey,
   BattlefieldState,
+  CoverLevel,
   DefenseRuleMode,
   DetailedStatModifiers,
   EntryHazardId,
+  EnvChallengeId,
   MoveData,
   MoveStatChange,
   PhysicalAttributeKey,
@@ -307,6 +311,7 @@ export interface AccuracyInput {
   preferredAttribute?: AttributeOrTraitKey;
   preferredSkill?: SkillKey;
   weather?: WeatherId;
+  envChallenge?: EnvChallengeId;
 }
 
 export interface AccuracyBreakdown {
@@ -353,6 +358,7 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
     preferredAttribute,
     preferredSkill,
     weather,
+    envChallenge = 'none',
   } = input;
 
   const attrCandidates = move.accuracyAttributes;
@@ -409,7 +415,8 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
   const masterSkillBonus = rankCfg.skillRollBonusDice;
   const accuracyPositiveBuff =
     (attackerModifiers?.accuracy ?? 0) > 0 ? attackerModifiers!.accuracy! : 0;
-  const totalExtra = extraDice + accuracyPositiveBuff;
+  const compoundEyesBonus = attacker.abilityId === 'compound-eyes' ? 2 : 0;
+  const totalExtra = extraDice + accuracyPositiveBuff + compoundEyesBonus;
 
   const dicePool = Math.max(
     0,
@@ -425,6 +432,10 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
   );
 
   const lowAccuracyPenalty = move.lowAccuracy ?? 0;
+  const hustlePenalty =
+    attacker.abilityId === 'hustle' && move.category === 'Physical' ? 1 : 0;
+  const denseJunglePenalty =
+    envChallenge === 'dense-jungle' && move.isRanged ? 1 : 0;
   const tangledFeetPenalty =
     defender &&
     defender.abilityId === 'tangled-feet' &&
@@ -449,12 +460,18 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
 
   const removedSuccesses =
     lowAccuracyPenalty +
+    hustlePenalty +
+    denseJunglePenalty +
     tangledFeetPenalty +
     painPenalty +
     confusionPenalty +
     accuracyDebuffPenalty;
 
-  const critThreshold = requiredSuccesses + (move.highCritical ? 2 : 3);
+  const superLuckReduction = attacker.abilityId === 'super-luck' ? 1 : 0;
+  const critThreshold = Math.max(
+    requiredSuccesses + 1,
+    requiredSuccesses + (move.highCritical ? 2 : 3) - superLuckReduction,
+  );
 
   const parts: string[] = [
     `${attributeValue} ${ATTRIBUTE_LABELS_IT[chosenAttr]}`,
@@ -740,6 +757,11 @@ export interface DamageInput {
   weather?: WeatherId;
   terrain?: TerrainId;
   defenderScreens?: ScreenId[];
+  attackerTransform?: ActiveTransformation;
+  defenderTransform?: ActiveTransformation;
+  useZMove?: boolean;
+  defenderCover?: CoverLevel;
+  envChallenge?: EnvChallengeId;
 }
 
 export interface DamageBreakdown {
@@ -777,6 +799,8 @@ export interface DamageRollResult {
   finalDamage: number;
   chanceResults: ChanceEffectRoll[];
   staticAbilityRoll?: ChanceRollResult;
+  contactAbilityNote?: string;
+  contactRecoilToAttacker?: number;
   formulaSummaryText: string;
 }
 
@@ -799,13 +823,30 @@ export function calculateDamagePool(
     holdBackCritical = false,
     extraDice = 0,
     weather,
+    defenderCover = 'none',
+    envChallenge = 'none',
   } = input;
+
+  const isMoldBreaker =
+    attacker.abilityId === 'mold-breaker' ||
+    attacker.abilityId === 'teravolt' ||
+    attacker.abilityId === 'turboblaze';
+  const effectiveDefenderAbility = isMoldBreaker ? undefined : defender.abilityId;
+  const isInfiltrator = attacker.abilityId === 'infiltrator';
+  const isAttackerUnaware = attacker.abilityId === 'unaware';
+  const isDefenderUnaware = effectiveDefenderAbility === 'unaware';
+
+  const effectiveDefenderTypes: PokemonType[] =
+    input.defenderTransform?.kind === 'terastallize' &&
+    input.defenderTransform.teraType
+      ? [input.defenderTransform.teraType]
+      : defenderSpecies.types;
 
   const typeEffectiveness = getTypeEffectiveness(
     move.type,
-    defenderSpecies.types,
+    effectiveDefenderTypes,
     typeChart,
-    defender.abilityId,
+    effectiveDefenderAbility,
     defender.heldItem,
   );
 
@@ -830,15 +871,42 @@ export function calculateDamagePool(
     };
   }
 
+  // Cover Completo (Corebook p. 76) blocks all damage unless Infiltrator
+  const coverCfg = COVER_CONFIGS[defenderCover] ?? COVER_CONFIGS.none;
+  if (coverCfg.blocksAll && !isInfiltrator) {
+    return {
+      isSupport: false,
+      immune: true,
+      attackStatLabel: move.category === 'Special' ? 'Speciale' : 'Forza',
+      attackStatValue: 0,
+      movePower: move.power,
+      stab: 0,
+      criticalBonus: 0,
+      abilityBonus: 0,
+      extraDice: 0,
+      targetDefenseLabel: 'Riparo Completo',
+      targetDefenseValue: 0,
+      rawPool: 0,
+      finalDicePool: 0,
+      damagePainPenalty: 0,
+      typeEffectiveness: {
+        modifier: 0,
+        immune: true,
+        labelIt: 'Bloccato da Riparo Completo',
+      },
+      formulaText: 'Riparo Completo → 0 Danni (ostacolo assorbe il colpo)',
+    };
+  }
+
   const defenderDerived = calculateDerivedStats(
     defender,
     defenderSpecies,
     defenseMode,
-    defenderModifiers,
+    isAttackerUnaware ? undefined : defenderModifiers,
   );
 
   const isSoundImmune =
-    Boolean(move.isSound) && defender.abilityId === 'soundproof';
+    Boolean(move.isSound) && effectiveDefenderAbility === 'soundproof';
 
   const isSpecial = move.category === 'Special';
   const targetDefenseLabel = isSpecial ? 'Dif. Sp.' : 'Difesa';
@@ -847,11 +915,34 @@ export function calculateDamagePool(
     : defenderDerived.effectiveDefense;
 
   // Corebook p. 93: Sandstorm +1 Sp.Def for Rock; Hail/Snow +1 Def for Ice
-  if (weather === 'sandstorm' && isSpecial && defenderSpecies.types.includes('Rock')) {
+  if (weather === 'sandstorm' && isSpecial && effectiveDefenderTypes.includes('Rock')) {
     targetDefenseValue = Math.min(10, targetDefenseValue + 1);
   }
-  if (weather === 'hail' && !isSpecial && defenderSpecies.types.includes('Ice')) {
+  if (weather === 'hail' && !isSpecial && effectiveDefenderTypes.includes('Ice')) {
     targetDefenseValue = Math.min(10, targetDefenseValue + 1);
+  }
+  if (input.defenderTransform?.kind === 'mega') {
+    targetDefenseValue = Math.min(10, targetDefenseValue + 1);
+  }
+  if (!isInfiltrator && coverCfg.defenseBonus > 0) {
+    targetDefenseValue = Math.min(12, targetDefenseValue + coverCfg.defenseBonus);
+  }
+  // Defensive Abilities (Blocco 2)
+  if (!isSpecial && effectiveDefenderAbility === 'fur-coat') {
+    targetDefenseValue = Math.min(12, targetDefenseValue + 2);
+  }
+  if (isSpecial && effectiveDefenderAbility === 'ice-scales') {
+    targetDefenseValue = Math.min(12, targetDefenseValue + 2);
+  }
+  if (
+    !isSpecial &&
+    effectiveDefenderAbility === 'marvel-scale' &&
+    defender.statuses.length > 0
+  ) {
+    targetDefenseValue = Math.min(12, targetDefenseValue + 2);
+  }
+  if (!isSpecial && !move.isRanged && effectiveDefenderAbility === 'fluffy') {
+    targetDefenseValue = Math.min(12, targetDefenseValue + 2);
   }
 
   if (typeEffectiveness.immune || isSoundImmune) {
@@ -882,7 +973,7 @@ export function calculateDamagePool(
   let attackStatValue = getEffectivePhysicalAttribute(
     attacker,
     isSpecial ? 'special' : 'strength',
-    attackerModifiers,
+    isDefenderUnaware ? undefined : attackerModifiers,
   );
 
   if (!isSpecial && (attacker.abilityId === 'huge-power' || attacker.abilityId === 'pure-power')) {
@@ -893,7 +984,7 @@ export function calculateDamagePool(
     const dexVal = getEffectivePhysicalAttribute(
       attacker,
       'dexterity',
-      attackerModifiers,
+      isDefenderUnaware ? undefined : attackerModifiers,
     );
     if (dexVal > attackStatValue) {
       attackStatValue = dexVal;
@@ -909,9 +1000,30 @@ export function calculateDamagePool(
     attackStatValue = Math.min(10, attackStatValue + 2);
   }
 
-  const hasStab = attackerSpecies.types.includes(move.type);
-  const stab = hasStab ? (attacker.abilityId === 'adaptability' ? 2 : 1) : 0;
-  const criticalBonus = isCriticalHit && !holdBackCritical ? 2 : 0;
+  if (input.attackerTransform?.kind === 'mega') {
+    attackStatValue = Math.min(10, attackStatValue + 2);
+  }
+
+  const hasBaseStab = attackerSpecies.types.includes(move.type);
+  const isTeraMatch =
+    input.attackerTransform?.kind === 'terastallize' &&
+    input.attackerTransform.teraType === move.type;
+  let stab = hasBaseStab ? (attacker.abilityId === 'adaptability' ? 2 : 1) : 0;
+  if (isTeraMatch) {
+    stab = hasBaseStab ? Math.max(stab, 2) : Math.max(stab, 1);
+  }
+
+  const transformDamageBonus =
+    (input.attackerTransform?.kind === 'dynamax' ||
+    input.attackerTransform?.kind === 'gigamax'
+      ? 2
+      : 0) + (input.useZMove ? 3 : 0);
+  const criticalBonus =
+    isCriticalHit && !holdBackCritical
+      ? attacker.abilityId === 'sniper'
+        ? 3
+        : 2
+      : 0;
   const pinchActive = isPinchAbilityActive(
     attacker,
     attackerSpecies,
@@ -934,20 +1046,36 @@ export function calculateDamagePool(
   ) {
     abilityBonus += 1;
   }
+  if (attacker.abilityId === 'hustle' && !isSpecial) {
+    abilityBonus += 2;
+  }
   if (
-    defender.abilityId === 'thick-fat' &&
+    attacker.abilityId === 'sheer-force' &&
+    move.chanceEffects &&
+    move.chanceEffects.length > 0
+  ) {
+    abilityBonus += 2;
+  }
+  if (
+    effectiveDefenderAbility === 'thick-fat' &&
     (move.type === 'Fire' || move.type === 'Ice')
   ) {
     abilityBonus -= 1;
   }
   if (
-    defender.abilityId === 'multiscale' &&
+    effectiveDefenderAbility === 'fluffy' &&
+    move.type === 'Fire'
+  ) {
+    abilityBonus += 1;
+  }
+  if (
+    effectiveDefenderAbility === 'multiscale' &&
     defender.currentHp >= defenderDerived.maxHp
   ) {
     abilityBonus -= 2;
   }
 
-  // Weather & Terrain damage dice modifiers (Corebook pp. 82, 92-93)
+  // Weather, Terrain & Environmental Challenge damage dice modifiers (Corebook pp. 82, 92-95)
   let fieldBonus = 0;
   if (weather === 'sunny') {
     if (move.type === 'Fire') fieldBonus += 1;
@@ -965,6 +1093,14 @@ export function calculateDamagePool(
   if (terrain === 'psychic' && move.type === 'Psychic') fieldBonus += 1;
   if (terrain === 'misty' && move.type === 'Dragon') fieldBonus -= 1;
 
+  if (envChallenge === 'elevated-platforms' && move.isRanged) {
+    fieldBonus += 1;
+  }
+  if (envChallenge === 'sprinklers') {
+    if (move.type === 'Water' || move.type === 'Electric') fieldBonus += 1;
+    if (move.type === 'Fire') fieldBonus -= 1;
+  }
+
   const attackerHeld = getHeldItemEffect(attacker.heldItem);
   let heldItemBonus = 0;
   if (attackerHeld?.bonusDamageDice) {
@@ -981,6 +1117,7 @@ export function calculateDamagePool(
     abilityBonus +
     fieldBonus +
     heldItemBonus +
+    transformDamageBonus +
     extraDice -
     targetDefenseValue;
 
@@ -1018,11 +1155,18 @@ export function calculateDamagePool(
     terms.push(`${fieldBonus > 0 ? '+' : ''}${fieldBonus} Campo/Meteo`);
   }
   if (heldItemBonus > 0) terms.push(`${heldItemBonus} Strumento`);
+  if (transformDamageBonus > 0) {
+    terms.push(`+${transformDamageBonus} Max/Z`);
+  }
   if (extraDice !== 0) {
     terms.push(`${extraDice > 0 ? '+' : ''}${extraDice} Mod`);
   }
 
-  const formulaText = `${terms.join(' + ')} - ${targetDefenseValue} ${targetDefenseLabel} = ${finalDicePool} d6`;
+  const coverTag =
+    !isInfiltrator && coverCfg.defenseBonus > 0
+      ? ` (incl. +${coverCfg.defenseBonus} Riparo)`
+      : '';
+  const formulaText = `${terms.join(' + ')} - ${targetDefenseValue} ${targetDefenseLabel}${coverTag} = ${finalDicePool} d6`;
 
   return {
     isSupport: false,
@@ -1075,7 +1219,22 @@ export function rollDamage(
   // Super-Effective bonus (+1 / +2) requires at least 1 rolled success!
   // Resistances (-1 / -2) always apply and can reduce damage down to 0.
   const baseDamage = Math.max(1, rolledSuccesses);
-  const typeMod = breakdown.typeEffectiveness.modifier;
+  const isMoldBreaker =
+    input.attacker.abilityId === 'mold-breaker' ||
+    input.attacker.abilityId === 'teravolt' ||
+    input.attacker.abilityId === 'turboblaze';
+  const defAb = isMoldBreaker ? undefined : input.defender.abilityId;
+  let typeMod: number = breakdown.typeEffectiveness.modifier;
+  if (
+    typeMod > 0 &&
+    (defAb === 'filter' || defAb === 'solid-rock' || defAb === 'prism-armor')
+  ) {
+    typeMod = Math.max(0, typeMod - 1);
+  }
+  if (typeMod < 0 && input.attacker.abilityId === 'tinted-lens') {
+    typeMod = Math.min(0, typeMod + 1);
+  }
+
   let typeModifierApplied = 0;
   if (typeMod > 0) {
     typeModifierApplied = rolledSuccesses >= 1 ? typeMod : 0;
@@ -1088,10 +1247,12 @@ export function rollDamage(
     dmg = Math.floor(dmg / 2);
   }
   const screens = input.defenderScreens ?? [];
+  const isInfiltrator = input.attacker.abilityId === 'infiltrator';
   const screenReduction =
-    screens.includes('aurora-veil') ||
-    (input.move.category === 'Physical' && screens.includes('reflect')) ||
-    (input.move.category === 'Special' && screens.includes('light-screen'))
+    !isInfiltrator &&
+    (screens.includes('aurora-veil') ||
+      (input.move.category === 'Physical' && screens.includes('reflect')) ||
+      (input.move.category === 'Special' && screens.includes('light-screen')))
       ? 1
       : 0;
   if (screenReduction > 0) {
@@ -1102,24 +1263,44 @@ export function rollDamage(
   }
 
   const chanceResults: ChanceEffectRoll[] = [];
-  if (!input.forfeitAddedEffects && input.move.chanceEffects) {
+  const suppressSecondary =
+    Boolean(input.forfeitAddedEffects) ||
+    input.attacker.abilityId === 'sheer-force';
+  const sereneGraceBonus = input.attacker.abilityId === 'serene-grace' ? 2 : 0;
+  if (!suppressSecondary && input.move.chanceEffects) {
     for (const effect of input.move.chanceEffects) {
       chanceResults.push({
         descriptionIt: effect.descriptionIt,
         status: effect.status,
         statChange: effect.statChange,
-        roll: rollChanceDice(effect.dice, rng),
+        roll: rollChanceDice(effect.dice + sereneGraceBonus, rng),
       });
     }
   }
 
+  const isContact = input.move.category === 'Physical' && !input.move.isRanged;
   let staticAbilityRoll: ChanceRollResult | undefined;
-  if (
-    input.defender.abilityId === 'static' &&
-    input.move.category === 'Physical' &&
-    !input.move.isRanged
-  ) {
-    staticAbilityRoll = rollChanceDice(3, rng);
+  let contactAbilityNote: string | undefined;
+  let contactRecoilToAttacker: number | undefined;
+  if (isContact) {
+    if (input.defender.abilityId === 'static') {
+      staticAbilityRoll = rollChanceDice(3, rng);
+    } else if (input.defender.abilityId === 'flame-body') {
+      const r = rollChanceDice(3, rng);
+      if (r.triggered) contactAbilityNote = 'Corpodifuoco: attaccante Scottato!';
+    } else if (input.defender.abilityId === 'poison-point') {
+      const r = rollChanceDice(3, rng);
+      if (r.triggered) contactAbilityNote = 'Velenopunto: attaccante Avvelenato!';
+    } else if (input.defender.abilityId === 'effect-spore') {
+      const r = rollChanceDice(3, rng);
+      if (r.triggered) contactAbilityNote = 'Spargispora: stato casuale (Veleno/Paralisi/Sonno)!';
+    } else if (
+      input.defender.abilityId === 'rough-skin' ||
+      input.defender.abilityId === 'iron-barbs'
+    ) {
+      contactRecoilToAttacker = 1;
+      contactAbilityNote = 'Cartavetro/Spineferrate: attaccante subisce 1 danno da contatto!';
+    }
   }
 
   const parts: string[] = [
@@ -1143,6 +1324,7 @@ export function rollDamage(
     );
   }
   if (input.holdBackHalf) parts.push('(Trattenuto ½)');
+  if (screenReduction > 0) parts.push('(−1 Schermo)');
   if (input.shieldReduction) parts.push(`(−${input.shieldReduction} Scudo)`);
 
   const formulaSummaryText = `${parts.join(' ')} = ${dmg} ${
@@ -1158,6 +1340,8 @@ export function rollDamage(
     finalDamage: dmg,
     chanceResults,
     staticAbilityRoll,
+    contactAbilityNote,
+    contactRecoilToAttacker,
     formulaSummaryText,
   };
 }

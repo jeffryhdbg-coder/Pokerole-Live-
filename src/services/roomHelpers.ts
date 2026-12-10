@@ -8,6 +8,7 @@ import type {
 import type {
   ArenaState,
   DefenseRuleMode,
+  NpcTrainer,
   PokeBallId,
   PokemonInstance,
   RankId,
@@ -85,6 +86,7 @@ export interface RoomDocument {
   initiativeOrder?: InitiativeEntry[];
   activeTurnIndex?: number;
   hideEnemyDetails?: boolean;
+  npcRoster?: NpcTrainer[];
 }
 
 export interface RoomCombatant {

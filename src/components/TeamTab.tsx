@@ -36,6 +36,7 @@ import {
   evolvePokemon,
   findEvolutionCandidates,
   getEffectiveAttributeMax,
+  getInventoryCount,
   getLearnableMovesForRank,
   getNextRank,
   getRankIndex,
@@ -43,9 +44,15 @@ import {
   getSpentPoints,
   inflictStatus,
   learnMoveOvercomeLimits,
+  normalizeTrainer,
   parseEvolutionInfo,
   rankUpPokemon,
+  rememberMoveWithTp,
   retrainPokemon,
+  runCampRest,
+  runDaycareStay,
+  runTrainingSession,
+  teachMoveViaTutor,
   type RankUpResult,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
@@ -180,6 +187,8 @@ export function TeamTab({ data }: TeamTabProps) {
   const movePokemonToTeam = useGameStore((s) => s.movePokemonToTeam);
   const removePokemonFromBox = useGameStore((s) => s.removePokemonFromBox);
   const updatePokemon = useGameStore((s) => s.updatePokemon);
+  const updateTrainer = useGameStore((s) => s.updateTrainer);
+  const appendCombatLog = useGameStore((s) => s.appendCombatLog);
   const sendPokemonToArenaAsAttacker = useGameStore(
     (s) => s.sendPokemonToArenaAsAttacker,
   );
@@ -190,6 +199,7 @@ export function TeamTab({ data }: TeamTabProps) {
   const roomPlayerId = useRoomStore((s) => s.playerId);
   const setRoomAttacker = useRoomStore((s) => s.setRoomAttacker);
   const setRoomDefender = useRoomStore((s) => s.setRoomDefender);
+  const appendRoomLog = useRoomStore((s) => s.appendRoomLog);
 
   const isLive = Boolean(
     roomCode &&
@@ -223,6 +233,13 @@ export function TeamTab({ data }: TeamTabProps) {
   const [evolveModalOpen, setEvolveModalOpen] = useState(false);
   const [evolveTargetId, setEvolveTargetId] = useState<string>('');
   const [evolveTpCost, setEvolveTpCost] = useState<number>(30);
+  const [trainAttr, setTrainAttr] = useState<PhysicalAttributeKey>('strength');
+  const [trainSkill, setTrainSkill] = useState<PokemonSkillKey>('athletic');
+  const [daycareDays, setDaycareDays] = useState<number>(1);
+  const [consumeCampFood, setConsumeCampFood] = useState<boolean>(true);
+  const [outOfCombatNotice, setOutOfCombatNotice] = useState<string | null>(
+    null,
+  );
   const [evolveFreeRetrain, setEvolveFreeRetrain] = useState<boolean>(false);
   const [progressionNotice, setProgressionNotice] = useState<string | null>(null);
   const [overcomeError, setOvercomeError] = useState<string | null>(null);
@@ -1849,6 +1866,178 @@ export function TeamTab({ data }: TeamTabProps) {
         </section>
       )}
 
+      {/* Blocco 3 (alpha-6.S): Fuori-Lotta — Allenamento, Riposo/Accampamento & Pensione */}
+      <details className="rounded-2xl border border-[#283142] bg-[#151922] p-4">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-slate-100">
+          <span className="inline-flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            Attività Fuori-Lotta (Allenamento, Riposo / Accampamento &amp; Pensione)
+          </span>
+          <span className="text-[11px] font-normal text-slate-400">
+            Razioni Cibo: {getInventoryCount(normalizeTrainer(trainer), 'cibo-pokemon')}
+          </span>
+        </summary>
+
+        <div className="mt-3 space-y-3 border-t border-[#283142] pt-3">
+          {outOfCombatNotice && (
+            <p className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
+              {outOfCombatNotice}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {/* Sessione di Allenamento */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                Sessione di Allenamento (p. 113)
+              </div>
+              {selectedPokemon ? (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      aria-label="Attributo Allenamento"
+                      value={trainAttr}
+                      onChange={(e) =>
+                        setTrainAttr(e.target.value as PhysicalAttributeKey)
+                      }
+                      className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                    >
+                      {PHYSICAL_ATTRS.map((a) => (
+                        <option key={a.key} value={a.key}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Abilità Allenamento"
+                      value={trainSkill}
+                      onChange={(e) =>
+                        setTrainSkill(e.target.value as PokemonSkillKey)
+                      }
+                      className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                    >
+                      {SKILL_GROUPS.flatMap((g) => g.items).map((sk) => (
+                        <option key={sk.key} value={sk.key}>
+                          {sk.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = runTrainingSession(
+                        selectedPokemon,
+                        trainAttr,
+                        trainSkill,
+                        2,
+                      );
+                      updatePokemon(
+                        selectedPokemon.instanceId,
+                        res.updatedPokemon,
+                      );
+                      setOutOfCombatNotice(res.summaryText);
+                      if (isLive) void appendRoomLog('info', res.summaryText);
+                      else appendCombatLog('info', res.summaryText);
+                    }}
+                    className="w-full rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30"
+                  >
+                    Allena {selectedPokemon.nickname} (+PA / Legame)
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Seleziona un Pokémon della squadra.
+                </p>
+              )}
+            </div>
+
+            {/* Riposo / Accampamento */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                Riposo / Accampamento (pp. 110–112)
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={consumeCampFood}
+                  onChange={(e) => setConsumeCampFood(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-emerald-500"
+                />
+                <span>
+                  Consuma Cibo Pokémon (
+                  {getInventoryCount(normalizeTrainer(trainer), 'cibo-pokemon')}{' '}
+                  disp.)
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = runCampRest(
+                    trainer,
+                    team,
+                    data.speciesMap,
+                    defenseMode,
+                    consumeCampFood,
+                  );
+                  updateTrainer(res.updatedTrainer);
+                  for (const p of res.updatedTeam) {
+                    updatePokemon(p.instanceId, p);
+                  }
+                  setOutOfCombatNotice(res.summaryText);
+                  if (isLive) void appendRoomLog('info', res.summaryText);
+                  else appendCombatLog('info', res.summaryText);
+                }}
+                className="w-full rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+              >
+                Riposa &amp; Recupera PS / PV / Mega (10/10)
+              </button>
+            </div>
+
+            {/* Pensione Pokémon */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                Pensione Pokémon (p. 117 · 1d6 PA/giorno)
+              </div>
+              {selectedPokemon ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={14}
+                    value={daycareDays}
+                    onChange={(e) =>
+                      setDaycareDays(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    className="w-16 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = runDaycareStay(selectedPokemon, daycareDays);
+                      updatePokemon(
+                        selectedPokemon.instanceId,
+                        res.updatedPokemon,
+                      );
+                      setOutOfCombatNotice(res.summaryText);
+                      if (isLive) void appendRoomLog('info', res.summaryText);
+                      else appendCombatLog('info', res.summaryText);
+                    }}
+                    className="flex-1 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/30"
+                  >
+                    Ritira dopo {daycareDays}g
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Seleziona un Pokémon della squadra.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </details>
+
       {/* Box / PC Riserve */}
       <section
         aria-label="Box PC Pokémon"
@@ -2329,18 +2518,71 @@ export function TeamTab({ data }: TeamTabProps) {
                             );
                           })()
                         ) : (
-                          <button
-                            type="button"
-                            disabled={!isKnown && atCap}
-                            onClick={() => handleToggleMove(move.id)}
-                            className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                              isKnown
-                                ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                                : 'border border-[#303a4f] bg-[#1c222e] text-slate-200 hover:bg-[#262f40] disabled:cursor-not-allowed disabled:opacity-40'
-                            }`}
-                          >
-                            {isKnown ? 'Dimentica' : 'Impara'}
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {!isKnown && !atCap && moveMode === 'species' && (
+                              <button
+                                type="button"
+                                title="Ricorda Mossa del Learnset spendendo 1 PA"
+                                onClick={() => {
+                                  const res = rememberMoveWithTp(
+                                    selectedPokemon,
+                                    selectedSpecies,
+                                    move.id,
+                                    1,
+                                  );
+                                  if (!res.ok) {
+                                    setOvercomeError(res.errorIt ?? null);
+                                  } else {
+                                    setOvercomeError(null);
+                                    updatePokemon(
+                                      selectedPokemon.instanceId,
+                                      res.updatedPokemon,
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                              >
+                                Ricorda (1 PA)
+                              </button>
+                            )}
+                            {!isKnown && !atCap && moveMode === 'all' && (
+                              <button
+                                type="button"
+                                title="Insegnamosse / Move Tutor (3 PA)"
+                                onClick={() => {
+                                  const res = teachMoveViaTutor(
+                                    selectedPokemon,
+                                    move.id,
+                                    3,
+                                  );
+                                  if (!res.ok) {
+                                    setOvercomeError(res.errorIt ?? null);
+                                  } else {
+                                    setOvercomeError(null);
+                                    updatePokemon(
+                                      selectedPokemon.instanceId,
+                                      res.updatedPokemon,
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                              >
+                                Tutor (3 PA)
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!isKnown && atCap}
+                              onClick={() => handleToggleMove(move.id)}
+                              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                isKnown
+                                  ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                                  : 'border border-[#303a4f] bg-[#1c222e] text-slate-200 hover:bg-[#262f40] disabled:cursor-not-allowed disabled:opacity-40'
+                              }`}
+                            >
+                              {isKnown ? 'Dimentica' : 'Impara'}
+                            </button>
+                          </div>
                         )}
                       </div>
                     );

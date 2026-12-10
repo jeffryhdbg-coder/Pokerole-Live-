@@ -7,6 +7,7 @@ import type {
   CombatLogEntry,
   DefenseRuleMode,
   DetailedStatModifiers,
+  NpcTrainer,
   PokemonInstance,
   StatModifiers,
   Trainer,
@@ -200,6 +201,7 @@ interface GameStoreState {
   box: PokemonInstance[];
   selectedTeamId: string | null;
   wildRoster: PokemonInstance[];
+  npcRoster: NpcTrainer[];
   arena: ArenaState;
 
   setActiveTab: (tab: AppTab) => void;
@@ -234,6 +236,8 @@ interface GameStoreState {
       | Partial<PokemonInstance>
       | ((prev: PokemonInstance) => PokemonInstance),
   ) => void;
+  saveNpcTrainer: (npc: NpcTrainer) => void;
+  removeNpcTrainer: (npcId: string) => void;
 
   addWildPokemon: (pokemon: PokemonInstance) => void;
   removeWildPokemon: (instanceId: string) => void;
@@ -289,6 +293,7 @@ export function selectPersistedState(state: GameStoreState) {
       ? state.liveBackup.selectedTeamId
       : state.selectedTeamId,
     wildRoster: state.wildRoster,
+    npcRoster: state.npcRoster,
     arena: state.arena,
   };
 }
@@ -307,7 +312,23 @@ export const useGameStore = create<GameStoreState>()(
       box: [],
       selectedTeamId: 'starter-bulbasaur',
       wildRoster: createInitialWildRoster(),
+      npcRoster: [],
       arena: createInitialArena(),
+
+      saveNpcTrainer: (npc) =>
+        set((state) => {
+          const exists = state.npcRoster.some((n) => n.id === npc.id);
+          return {
+            npcRoster: exists
+              ? state.npcRoster.map((n) => (n.id === npc.id ? npc : n))
+              : [npc, ...state.npcRoster],
+          };
+        }),
+
+      removeNpcTrainer: (npcId) =>
+        set((state) => ({
+          npcRoster: state.npcRoster.filter((n) => n.id !== npcId),
+        })),
 
       setActiveTab: (tab) => set({ activeTab: tab }),
       setUiRole: (role) =>

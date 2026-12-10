@@ -622,5 +622,135 @@
     "descriptionIt": "Rende vulnerabile a qualsiasi tipo di mossa.",
     "effectIt": "Rimuove tutte le immunità di Tipo del portatore.",
     "heldEffect": { "removeImmunities": true }
+  },
+  {
+    "id": "repeat-ball",
+    "nameIt": "Bis Ball",
+    "category": "pokeball",
+    "price": 1000,
+    "descriptionIt": "Poké Ball più efficace su specie già catturate.",
+    "effectIt": "Sigillo 4 dadi (+4 se possiedi già la specie, tot 8).",
+    "ballId": "repeat-ball",
+    "inBattleUsable": true
+  },
+  {
+    "id": "premier-ball",
+    "nameIt": "Pregio Ball",
+    "category": "pokeball",
+    "price": 200,
+    "descriptionIt": "Poké Ball commemorativa ricevuta in omaggio o in negozio.",
+    "effectIt": "Sigillo 4 dadi (+1 Felicità iniziale alla cattura).",
+    "ballId": "premier-ball",
+    "inBattleUsable": true
+  },
+  {
+    "id": "nest-ball",
+    "nameIt": "Minor Ball",
+    "category": "pokeball",
+    "price": 1000,
+    "descriptionIt": "Poké Ball studiata per catturare Pokémon giovani.",
+    "effectIt": "Sigillo 8 dadi contro Rango Starter o Principiante, altrimenti 4.",
+    "ballId": "nest-ball",
+    "inBattleUsable": true
+  },
+  {
+    "id": "safari-ball",
+    "nameIt": "Safari Ball",
+    "category": "pokeball",
+    "price": 600,
+    "descriptionIt": "Poké Ball mimetica da Zona Safari.",
+    "effectIt": "Sigillo speciale da 6 dadi.",
+    "ballId": "safari-ball",
+    "inBattleUsable": true
+  },
+  {
+    "id": "dynamax-ball",
+    "nameIt": "Dynamax Ball",
+    "category": "pokeball",
+    "price": 1200,
+    "descriptionIt": "Poké Ball potenziata con energia Galar.",
+    "effectIt": "Sigillo 8 dadi contro Pokémon Dynamax/Gigamax, altrimenti 4.",
+    "ballId": "dynamax-ball",
+    "inBattleUsable": true
+  },
+  {
+    "id": "mt-fulmine",
+    "nameIt": "MT Fulmine",
+    "category": "tm",
+    "price": 3000,
+    "descriptionIt": "Macchina Tecnica contenente la mossa Fulmine.",
+    "effectIt": "Insegna Fulmine a un Pokémon (rispettando il limite Percezione + 3).",
+    "teachMoveId": "thunderbolt",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-lanciafiamme",
+    "nameIt": "MT Lanciafiamme",
+    "category": "tm",
+    "price": 3000,
+    "descriptionIt": "Macchina Tecnica contenente la mossa Lanciafiamme.",
+    "effectIt": "Insegna Lanciafiamme a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "flamethrower",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-surf",
+    "nameIt": "MT Surf",
+    "category": "tm",
+    "price": 3000,
+    "descriptionIt": "Macchina Tecnica contenente la mossa Surf.",
+    "effectIt": "Insegna Surf a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "surf",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-protezione",
+    "nameIt": "MT Protezione",
+    "category": "tm",
+    "price": 2000,
+    "descriptionIt": "Macchina Tecnica difensiva contenente Protezione.",
+    "effectIt": "Insegna Protezione a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "protect",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-aeroassalto",
+    "nameIt": "MT Aeroassalto",
+    "category": "tm",
+    "price": 2000,
+    "descriptionIt": "Macchina Tecnica contenente Aeroassalto.",
+    "effectIt": "Insegna Aeroassalto a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "aerial-ace",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-tuononda",
+    "nameIt": "MT Tuononda",
+    "category": "tm",
+    "price": 1500,
+    "descriptionIt": "Macchina Tecnica di stato contenente Tuononda.",
+    "effectIt": "Insegna Tuononda a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "thunder-wave",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-forbice-x",
+    "nameIt": "DT Forbice X",
+    "category": "tm",
+    "price": 2500,
+    "descriptionIt": "Disco Tecnico monouso contenente Forbice X.",
+    "effectIt": "Insegna Forbice X a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "forbice-x",
+    "inBattleUsable": false
+  },
+  {
+    "id": "mt-sbadiglio",
+    "nameIt": "DT Sbadiglio",
+    "category": "tm",
+    "price": 1500,
+    "descriptionIt": "Disco Tecnico contenente Sbadiglio.",
+    "effectIt": "Insegna Sbadiglio a un Pokémon (limite Percezione + 3).",
+    "teachMoveId": "sbadiglio",
+    "inBattleUsable": false
   }
 ]

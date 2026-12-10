@@ -115,7 +115,8 @@ export type ItemCategory =
   | 'care'
   | 'evolution'
   | 'held'
-  | 'vitamin';
+  | 'vitamin'
+  | 'tm';
 
 export interface HeldItemEffect {
   boostType?: PokemonType;
@@ -154,6 +155,7 @@ export interface ItemData {
   happinessDelta?: number;
   inBattleUsable?: boolean;
   ballId?: string;
+  teachMoveId?: string;
   heldEffect?: HeldItemEffect;
 }
 

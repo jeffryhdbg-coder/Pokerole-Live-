@@ -27,6 +27,7 @@ export const ITEM_CATEGORY_LABELS_IT: Record<ItemCategory, string> = {
   evolution: 'Evolutivi',
   held: 'Strumenti Tenuti',
   vitamin: 'Vitamine',
+  tm: 'MT / DT',
 };
 
 /** Corebook 3.0 ITA p. 125: Pokémarket pays 50% of base price (or 500 ₽ for rare unsellable items if Master allows). */

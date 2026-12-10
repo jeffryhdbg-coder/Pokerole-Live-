@@ -19,12 +19,19 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  COVER_CONFIGS,
+  ENV_CHALLENGE_CONFIGS,
   HAZARD_LABELS_IT,
+  NEUTRAL_MANEUVERS,
   POKEBALL_CONFIGS,
   RANK_CONFIGS,
   SCREEN_LABELS_IT,
   STATUS_LABELS_IT,
   TERRAIN_LABELS_IT,
+  TRANSFORMATION_LABELS_IT,
+  activateDynamax,
+  activateMegaEvolution,
+  activateTerastallize,
   adjustInventory,
   applyDamageToPokemon,
   applyItemToPokemon,
@@ -34,30 +41,44 @@ import {
   calculateDamagePool,
   calculateDerivedStats,
   createEmptyBattlefield,
+  createEmptyTransformation,
   detectMoveMultiHit,
   detectMoveRecoil,
   detectMoveTwoTurn,
   getBallConsumptionDelta,
+  getDisobedienceStatus,
+  getDynamaxMoveNameIt,
   getHeldItemEffect,
   getInventoryCount,
+  getMorphosynchroInfo,
   getTypeEffectiveness,
+  getZMoveMaxEffects,
   inflictStatus,
+  maintainMegaEvolution,
   normalizeTrainer,
   processEndOfRoundStatuses,
+  recruitWildByFriendship,
   resolveEntryHazardsOnSwitch,
   resolveMultiHitAttack,
   resolveReaction,
   rollAccuracy,
   rollDamage,
   rollDicePool,
+  rollDisobedienceCheck,
+  rollEnvChallengeEndOfRound,
   rollFleeAttempt,
   rollInitiative,
+  rollMorphosynchroStatusCure,
+  rollPokemonManeuver,
   rollRecoilDamage,
   rollStatusRecovery,
+  rollTrainerManeuver,
+  tickTransformationEndOfRound,
   type AccuracyRollResult,
   type CaptureAttemptResult,
   type DamageRollResult,
   type InitiativeRollResult,
+  type NeutralManeuverId,
   type ReactionResult,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
@@ -73,11 +94,14 @@ import { useRoomStore } from '../store/useRoomStore';
 import type {
   BattlefieldState,
   CombatLogEntry,
+  CoverLevel,
   DetailedStatModifiers,
   EntryHazardId,
+  EnvChallengeId,
   MoveData,
   PokeBallId,
   PokemonInstance,
+  PokemonType,
   ScreenId,
   StatModifiers,
   StatusAilmentId,
@@ -107,6 +131,11 @@ const BALL_IDS: PokeBallId[] = [
   'dive-ball',
   'timer-ball',
   'heal-ball',
+  'repeat-ball',
+  'premier-ball',
+  'nest-ball',
+  'safari-ball',
+  'dynamax-ball',
   'master-ball',
 ];
 
@@ -342,6 +371,8 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const [isNight, setIsNight] = useState(false);
   const [inWater, setInWater] = useState(false);
   const [consumeBallFromBag, setConsumeBallFromBag] = useState(true);
+  const [teraSelect, setTeraSelect] = useState<PokemonType>('Fire');
+  const [useZMoveNext, setUseZMoveNext] = useState(false);
   const [throwRollResult, setThrowRollResult] =
     useState<RoomThrowRollResult | null>(null);
   const [captureResult, setCaptureResult] =
@@ -666,6 +697,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
       ignoredPainSuccesses: attackerIgnoredPain,
       extraDice: effectiveExtraDice,
       weather: activeWeather,
+      envChallenge: activeBattlefield.envChallenge,
     });
 
     logCombatEvent(
@@ -694,12 +726,33 @@ export function ArenaTab({ data }: ArenaTabProps) {
           weather: activeWeather,
           terrain: activeBattlefield.terrain,
           defenderScreens: activeBattlefield.defenderScreens,
+          attackerTransform: activeBattlefield.attackerTransform,
+          defenderTransform: activeBattlefield.defenderTransform,
+          useZMove: useZMoveNext && !activeBattlefield.attackerTransform?.zMoveUsed,
+          defenderCover: activeBattlefield.defenderCover,
+          envChallenge: activeBattlefield.envChallenge,
         },
         data.typeChart,
       );
+      if (useZMoveNext && !activeBattlefield.attackerTransform?.zMoveUsed) {
+        setUseZMoveNext(false);
+        patchBattlefield({
+          attackerTransform: {
+            ...(activeBattlefield.attackerTransform ?? createEmptyTransformation()),
+            zMoveUsed: true,
+          },
+        });
+      }
+      const moveDisplayName =
+        activeBattlefield.attackerTransform?.kind === 'dynamax' ||
+        activeBattlefield.attackerTransform?.kind === 'gigamax'
+          ? getDynamaxMoveNameIt(selectedMove.type, selectedMove.category)
+          : selectedMove.nameIt;
       logCombatEvent(
         'damage',
-        `${selectedMove.nameIt} vs ${defender.nickname}: ${nextDamage.formulaSummaryText}`,
+        `${moveDisplayName}${useZMoveNext ? ' (MOSSA Z!)' : ''} vs ${defender.nickname}: ${nextDamage.formulaSummaryText}${
+          nextDamage.contactAbilityNote ? ` • ${nextDamage.contactAbilityNote}` : ''
+        }`,
       );
     }
 
@@ -742,6 +795,11 @@ export function ArenaTab({ data }: ArenaTabProps) {
         weather: activeWeather,
         terrain: activeBattlefield.terrain,
         defenderScreens: activeBattlefield.defenderScreens,
+        attackerTransform: activeBattlefield.attackerTransform,
+        defenderTransform: activeBattlefield.defenderTransform,
+        useZMove: useZMoveNext && !activeBattlefield.attackerTransform?.zMoveUsed,
+        defenderCover: activeBattlefield.defenderCover,
+        envChallenge: activeBattlefield.envChallenge,
       },
       data.typeChart,
     );
@@ -1133,6 +1191,63 @@ export function ArenaTab({ data }: ArenaTabProps) {
       messages.push(...tick.events);
     }
 
+    // Tick Environmental Challenges (Corebook p. 95)
+    const activeEnv = activeBattlefield.envChallenge ?? 'none';
+    if (activeEnv !== 'none') {
+      if (attacker && attackerRefId && attackerSpecies) {
+        const envRes = rollEnvChallengeEndOfRound(attacker, attackerSpecies, activeEnv);
+        if (envRes.triggered && envRes.statusToApply && envRes.summaryIt) {
+          const st = inflictStatus(attacker, attackerSpecies, envRes.statusToApply);
+          if (!st.blockedReason) mutateCombatantPokemon(attackerRefId, st.updatedPokemon);
+          messages.push(envRes.summaryIt);
+        }
+      }
+      if (defender && defenderRefId && defenderSpecies && defenderRefId !== attackerRefId) {
+        const envRes = rollEnvChallengeEndOfRound(defender, defenderSpecies, activeEnv);
+        if (envRes.triggered && envRes.statusToApply && envRes.summaryIt) {
+          const st = inflictStatus(defender, defenderSpecies, envRes.statusToApply);
+          if (!st.blockedReason) mutateCombatantPokemon(defenderRefId, st.updatedPokemon);
+          messages.push(envRes.summaryIt);
+        }
+      }
+    }
+
+    // Tick Dynamax / Gigamax round counters
+    const bfPatch: Partial<BattlefieldState> = {};
+    if (attacker && attackerRefId && attackerSpecies && activeBattlefield.attackerTransform) {
+      const tRes = tickTransformationEndOfRound(
+        attacker,
+        attackerSpecies,
+        activeDefenseMode,
+        activeBattlefield.attackerTransform,
+      );
+      if (tRes.eventIt) {
+        messages.push(tRes.eventIt);
+        bfPatch.attackerTransform = tRes.transform;
+        if (tRes.updatedPokemon.currentHp !== attacker.currentHp) {
+          mutateCombatantPokemon(attackerRefId, tRes.updatedPokemon);
+        }
+      }
+    }
+    if (defender && defenderRefId && defenderSpecies && activeBattlefield.defenderTransform) {
+      const tRes = tickTransformationEndOfRound(
+        defender,
+        defenderSpecies,
+        activeDefenseMode,
+        activeBattlefield.defenderTransform,
+      );
+      if (tRes.eventIt) {
+        messages.push(tRes.eventIt);
+        bfPatch.defenderTransform = tRes.transform;
+        if (tRes.updatedPokemon.currentHp !== defender.currentHp) {
+          mutateCombatantPokemon(defenderRefId, tRes.updatedPokemon);
+        }
+      }
+    }
+    if (Object.keys(bfPatch).length > 0) {
+      patchBattlefield(bfPatch);
+    }
+
     if (isLive) {
       void advanceRoomRound();
     } else {
@@ -1174,12 +1289,21 @@ export function ArenaTab({ data }: ArenaTabProps) {
       return;
     }
 
+    const alreadyOwnedSpecies = team.some(
+      (p) => p.speciesId === defender.speciesId,
+    );
+    const isTargetDynamax =
+      activeBattlefield.defenderTransform?.kind === 'dynamax' ||
+      activeBattlefield.defenderTransform?.kind === 'gigamax';
+
     const res = attemptCapture(defender, defenderSpecies, effectiveBallId, {
       inCave,
       isNight,
       inWater,
       round: activeArena.round,
       defenseMode: activeDefenseMode,
+      alreadyOwnedSpecies,
+      isTargetDynamax,
     });
 
     if (consumeBallFromBag) {
@@ -2213,6 +2337,508 @@ export function ArenaTab({ data }: ArenaTabProps) {
         </div>
       </details>
 
+      {/* Blocco 1 (alpha-6.S): Trasformazioni in Lotta & Morfosintonia */}
+      {attacker && attackerSpecies && attackerRefId && (
+        <details className="rounded-2xl border border-purple-500/30 bg-[#151922] px-4 py-3 text-xs">
+          <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-bold text-purple-200">
+            <span>
+              Trasformazioni &amp; Morfosintonia — Mega, Dynamax/Gigamax, Tera,
+              Mossa Z
+            </span>
+            <span className="text-[11px] font-normal text-slate-300">
+              {TRANSFORMATION_LABELS_IT[
+                activeBattlefield.attackerTransform?.kind ?? 'none'
+              ]}
+              {activeBattlefield.attackerTransform?.roundsRemaining
+                ? ` (${activeBattlefield.attackerTransform.roundsRemaining}R)`
+                : ''}
+              {activeBattlefield.attackerTransform?.teraType
+                ? ` [${activeBattlefield.attackerTransform.teraType}]`
+                : ''}
+            </span>
+          </summary>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#283142] pt-3 md:grid-cols-3">
+            {/* Mega & Dynamax */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <span>Megaevoluzione &amp; Dynamax</span>
+                <span className="font-mono-num text-purple-300">
+                  Pietrachiave: {normalizeTrainer(trainer).megaCharges ?? 10}/10
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {activeBattlefield.attackerTransform?.kind === 'mega' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = maintainMegaEvolution(
+                          normalizeTrainer(trainer),
+                          activeBattlefield.attackerTransform,
+                        );
+                        updateTrainer({
+                          megaCharges: res.updatedTrainer.megaCharges,
+                        });
+                        patchBattlefield({ attackerTransform: res.transform });
+                        logCombatEvent('info', res.messageIt);
+                      }}
+                      className="rounded-lg bg-purple-500/25 px-2.5 py-1 text-[11px] font-bold text-purple-100 hover:bg-purple-500/35"
+                    >
+                      Mantieni Mega (−1)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchBattlefield({
+                          attackerTransform: createEmptyTransformation(),
+                        })
+                      }
+                      className="rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1 text-[11px] text-slate-300"
+                    >
+                      Termina
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = activateMegaEvolution(
+                        normalizeTrainer(trainer),
+                        activeBattlefield.attackerTransform,
+                      );
+                      if (res.ok) {
+                        updateTrainer({
+                          megaCharges: res.updatedTrainer.megaCharges,
+                        });
+                        patchBattlefield({ attackerTransform: res.transform });
+                      }
+                      logCombatEvent('info', res.messageIt);
+                    }}
+                    className="rounded-lg border border-purple-500/45 bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-200 hover:bg-purple-500/25"
+                  >
+                    Megaevolvi (−1 carica)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    activeBattlefield.attackerTransform?.kind === 'dynamax' ||
+                    activeBattlefield.attackerTransform?.kind === 'gigamax'
+                  }
+                  onClick={() => {
+                    const res = activateDynamax(
+                      attacker,
+                      attackerSpecies,
+                      activeDefenseMode,
+                      false,
+                      activeBattlefield.attackerTransform,
+                    );
+                    mutateCombatantPokemon(attackerRefId, res.updatedPokemon);
+                    patchBattlefield({ attackerTransform: res.transform });
+                    logCombatEvent('info', res.messageIt);
+                  }}
+                  className="rounded-lg border border-red-500/45 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-500/25 disabled:opacity-40"
+                >
+                  Dynamax (3R, PS×2)
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    activeBattlefield.attackerTransform?.kind === 'dynamax' ||
+                    activeBattlefield.attackerTransform?.kind === 'gigamax'
+                  }
+                  onClick={() => {
+                    const res = activateDynamax(
+                      attacker,
+                      attackerSpecies,
+                      activeDefenseMode,
+                      true,
+                      activeBattlefield.attackerTransform,
+                    );
+                    mutateCombatantPokemon(attackerRefId, res.updatedPokemon);
+                    patchBattlefield({ attackerTransform: res.transform });
+                    logCombatEvent('info', res.messageIt);
+                  }}
+                  className="rounded-lg border border-pink-500/45 bg-pink-500/15 px-2.5 py-1 text-[11px] font-bold text-pink-200 hover:bg-pink-500/25 disabled:opacity-40"
+                >
+                  Gigamax
+                </button>
+              </div>
+            </div>
+
+            {/* Terastallize & Z-Move */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Teracristallizzazione &amp; Mossa Z
+              </div>
+              <div className="flex gap-1.5">
+                <select
+                  aria-label="Tipo Tera"
+                  value={teraSelect}
+                  onChange={(e) => setTeraSelect(e.target.value as PokemonType)}
+                  className="flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                >
+                  {(Object.keys(data.typeChart) as PokemonType[]).map((t) => (
+                    <option key={t} value={t}>
+                      {data.typeChart[t].nameIt}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = activateTerastallize(
+                      teraSelect,
+                      activeBattlefield.attackerTransform,
+                    );
+                    patchBattlefield({ attackerTransform: res.transform });
+                    logCombatEvent('info', res.messageIt);
+                  }}
+                  className="rounded-lg border border-sky-400/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Teracristallizza
+                </button>
+              </div>
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-100">
+                <span className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    disabled={Boolean(
+                      activeBattlefield.attackerTransform?.zMoveUsed,
+                    )}
+                    checked={useZMoveNext}
+                    onChange={(e) => setUseZMoveNext(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-amber-400"
+                  />
+                  <span>
+                    {activeBattlefield.attackerTransform?.zMoveUsed
+                      ? 'Mossa Z già usata'
+                      : `Potenzia con Mossa Z (+3 dadi, max ${getZMoveMaxEffects(attacker.rank)} eff.)`}
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            {/* Morfosintonia */}
+            {(() => {
+              const synchro = getMorphosynchroInfo(attacker);
+              return (
+                <div className="space-y-1.5 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-emerald-300">
+                    <span>Morfosintonia (Lv.{synchro.level})</span>
+                    <span className="font-mono-num text-slate-400">
+                      Fel {attacker.happiness} + Lea {attacker.loyalty}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">{synchro.titleIt}</p>
+                  {synchro.level >= 2 && attacker.statuses.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = rollMorphosynchroStatusCure(attacker);
+                        if (res.cured) {
+                          mutateCombatantPokemon(
+                            attackerRefId,
+                            res.updatedPokemon,
+                          );
+                        }
+                        logCombatEvent('status', res.summaryText);
+                      }}
+                      className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      5 Dadi Opp. Cura Stato (Morfosintonia)
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </details>
+      )}
+
+      {/* Blocco 2 (alpha-6.S): Lotte Multiple/Orde, Riparo, Manovre Neutrali, Ambiente & Disobbedienza */}
+      {attacker && attackerSpecies && attackerRefId && (
+        <details className="rounded-2xl border border-[#283142] bg-[#151922] p-3.5">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-bold text-slate-200">
+            <span className="inline-flex items-center gap-2">
+              <Users className="h-4 w-4 text-sky-400" aria-hidden="true" />
+              Lotte Multiple (2v2/Orda), Manovre Neutrali, Riparo &amp; Ambiente
+            </span>
+            <span className="text-[11px] font-normal text-slate-400">
+              {(activeBattlefield.extraDefenderIds?.length ?? 0) > 0
+                ? `+${activeBattlefield.extraDefenderIds?.length} bersagli · `
+                : ''}
+              {activeBattlefield.defenderCover && activeBattlefield.defenderCover !== 'none'
+                ? `${COVER_CONFIGS[activeBattlefield.defenderCover].labelIt} · `
+                : ''}
+              {activeBattlefield.envChallenge && activeBattlefield.envChallenge !== 'none'
+                ? ENV_CHALLENGE_CONFIGS[activeBattlefield.envChallenge].labelIt
+                : 'Standard'}
+            </span>
+          </summary>
+
+          <div className="mt-3 space-y-3 border-t border-[#283142] pt-3">
+            {/* Disobbedienza alert */}
+            {(() => {
+              const disob = getDisobedienceStatus(attacker, trainer.rank);
+              if (!disob.required) return null;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                  <div>
+                    <span className="font-bold">⚠️ Rischio Disobbedienza:</span>{' '}
+                    {disob.reasonIt} (Difficoltà {disob.difficulty})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = rollDisobedienceCheck(trainer, attacker);
+                      logCombatEvent('status', res.summaryText);
+                    }}
+                    className="rounded-lg bg-amber-500/25 px-2.5 py-1 text-[11px] font-bold text-amber-50 hover:bg-amber-500/35"
+                  >
+                    Tira Obbedienza
+                  </button>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {/* Schieramenti Multipli / Orda */}
+              <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Schieramento 2v2 / Orda</span>
+                  <span className="font-mono-num text-sky-300">
+                    Max {RANK_CONFIGS[attacker.rank].maxTargets} bersagli
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Seleziona bersagli extra sul campo per mosse ad area / Orda:
+                </p>
+                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                  {(isLive
+                    ? roomCombatants.map((c) => ({
+                        refId: c.refId,
+                        pokemon: c.pokemon,
+                      }))
+                    : allLocalCombatants.map((p) => ({
+                        refId: p.instanceId,
+                        pokemon: p,
+                      }))
+                  )
+                    .filter(
+                      (c) =>
+                        c.refId !== attackerRefId && c.refId !== defenderRefId,
+                    )
+                    .map((c) => {
+                      const extras = activeBattlefield.extraDefenderIds ?? [];
+                      const active = extras.includes(c.refId);
+                      return (
+                        <button
+                          key={c.refId}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? extras.filter((id) => id !== c.refId)
+                              : [...extras, c.refId].slice(
+                                  0,
+                                  Math.max(1, RANK_CONFIGS[attacker.rank].maxTargets - 1),
+                                );
+                            patchBattlefield({ extraDefenderIds: next });
+                          }}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                            active
+                              ? 'border-sky-400/60 bg-sky-500/20 text-sky-100'
+                              : 'border-[#2b3447] bg-[#151922] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {c.pokemon.nickname} ({c.pokemon.currentHp} PS)
+                        </button>
+                      );
+                    })}
+                </div>
+                {(activeBattlefield.extraDefenderIds?.length ?? 0) > 0 &&
+                  selectedMove &&
+                  selectedMove.category !== 'Support' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pool = isLive
+                          ? roomCombatants.map((c) => ({
+                              refId: c.refId,
+                              pokemon: c.pokemon,
+                            }))
+                          : allLocalCombatants.map((p) => ({
+                              refId: p.instanceId,
+                              pokemon: p,
+                            }));
+                        const targetIds = [
+                          ...(defenderRefId ? [defenderRefId] : []),
+                          ...(activeBattlefield.extraDefenderIds ?? []),
+                        ].slice(0, RANK_CONFIGS[attacker.rank].maxTargets);
+                        const notes: string[] = [];
+                        for (const tId of targetIds) {
+                          const targetC = pool.find((x) => x.refId === tId);
+                          if (!targetC) continue;
+                          const tSpecies = data.speciesMap[targetC.pokemon.speciesId];
+                          if (!tSpecies) continue;
+                          const dmgRes = rollDamage(
+                            {
+                              attacker,
+                              attackerSpecies,
+                              defender: targetC.pokemon,
+                              defenderSpecies: tSpecies,
+                              move: selectedMove,
+                              defenseMode: activeDefenseMode,
+                              isCriticalHit: effectiveAccuracyResult?.isCriticalHit ?? false,
+                              attackerModifiers: activeArena.attackerModifiers,
+                              weather: activeWeather,
+                              terrain: activeBattlefield.terrain,
+                              defenderScreens: activeBattlefield.defenderScreens,
+                              attackerTransform: activeBattlefield.attackerTransform,
+                              defenderCover: activeBattlefield.defenderCover,
+                              envChallenge: activeBattlefield.envChallenge,
+                            },
+                            data.typeChart,
+                          );
+                          const applied = applyDamageToPokemon(
+                            targetC.pokemon,
+                            tSpecies,
+                            dmgRes.finalDamage,
+                            activeDefenseMode,
+                          );
+                          mutateCombatantPokemon(tId, applied.updatedPokemon);
+                          notes.push(
+                            `${targetC.pokemon.nickname} −${applied.actualDamage} PS${applied.fainted ? ' (KO!)' : ''}`,
+                          );
+                        }
+                        if (notes.length > 0) {
+                          logCombatEvent(
+                            'damage',
+                            `💥 Attacco Multi-Bersaglio (${selectedMove.nameIt}): ${notes.join(' • ')}`,
+                          );
+                        }
+                      }}
+                      className="w-full rounded-lg bg-[#e5484d] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#d63d42]"
+                    >
+                      Applica {selectedMove.nameIt} a Tutti i Bersagli (
+                      {Math.min(
+                        RANK_CONFIGS[attacker.rank].maxTargets,
+                        (defenderRefId ? 1 : 0) +
+                          (activeBattlefield.extraDefenderIds?.length ?? 0),
+                      )}
+                      )
+                    </button>
+                  )}
+              </div>
+
+              {/* Riparo & Sfide Ambientali */}
+              <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Riparo (Cover) &amp; Sfida Ambientale
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] text-slate-400">
+                    Riparo Difensore
+                    <select
+                      value={activeBattlefield.defenderCover ?? 'none'}
+                      onChange={(e) =>
+                        patchBattlefield({
+                          defenderCover: e.target.value as CoverLevel,
+                        })
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                    >
+                      {(Object.keys(COVER_CONFIGS) as CoverLevel[]).map((cid) => (
+                        <option key={cid} value={cid}>
+                          {COVER_CONFIGS[cid].labelIt}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block text-[11px] text-slate-400">
+                    Sfida Ambientale (p. 95)
+                    <select
+                      value={activeBattlefield.envChallenge ?? 'none'}
+                      onChange={(e) =>
+                        patchBattlefield({
+                          envChallenge: e.target.value as EnvChallengeId,
+                        })
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                    >
+                      {(Object.keys(ENV_CHALLENGE_CONFIGS) as EnvChallengeId[]).map(
+                        (eid) => (
+                          <option key={eid} value={eid}>
+                            {ENV_CHALLENGE_CONFIGS[eid].labelIt}
+                          </option>
+                        ),
+                      )}
+                    </select>
+                  </label>
+                  {activeBattlefield.envChallenge &&
+                    activeBattlefield.envChallenge !== 'none' && (
+                      <p className="text-[10px] text-emerald-300">
+                        {ENV_CHALLENGE_CONFIGS[activeBattlefield.envChallenge].effectIt}
+                      </p>
+                    )}
+                </div>
+              </div>
+
+              {/* Manovre Neutrali */}
+              <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Manovre Neutrali (Pokémon / Allenatore)
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(Object.keys(NEUTRAL_MANEUVERS) as NeutralManeuverId[]).map(
+                    (mid) => (
+                      <button
+                        key={mid}
+                        type="button"
+                        onClick={() => {
+                          const res = rollPokemonManeuver(
+                            attacker,
+                            attackerSpecies,
+                            mid,
+                            activeDefenseMode,
+                          );
+                          logCombatEvent('info', res.summaryText);
+                        }}
+                        title={NEUTRAL_MANEUVERS[mid].effectIt}
+                        className="rounded-lg border border-[#2d374b] bg-[#151922] px-2 py-1 text-left text-[11px] font-semibold text-slate-200 hover:border-sky-500/45 hover:text-sky-200"
+                      >
+                        {NEUTRAL_MANEUVERS[mid].nameIt.split(' ')[0]}
+                      </button>
+                    ),
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1 border-t border-[#222a3a] pt-1.5">
+                  <span className="text-[10px] text-slate-500">Allenatore:</span>
+                  {(['body-shield', 'stabilize', 'help'] as NeutralManeuverId[]).map(
+                    (mid) => (
+                      <button
+                        key={`tr-${mid}`}
+                        type="button"
+                        onClick={() => {
+                          const res = rollTrainerManeuver(trainer, mid);
+                          logCombatEvent('info', res.summaryText);
+                        }}
+                        className="rounded bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/30"
+                      >
+                        {NEUTRAL_MANEUVERS[mid].nameIt.split(' ')[0]}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+      )}
+
       {isLive && roomDoc && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
@@ -2886,6 +3512,36 @@ export function ArenaTab({ data }: ArenaTabProps) {
                     <Target className="h-4 w-4" aria-hidden="true" />
                     <span>Lancia Poké Ball</span>
                   </button>
+
+                  {defender.isWild && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = recruitWildByFriendship(defender);
+                        if (!res.ok || !res.recruited) {
+                          setAddedCaughtMsg(
+                            res.errorIt ?? 'Reclutamento bloccato.',
+                          );
+                          return;
+                        }
+                        const added = addCapturedPokemon(res.recruited);
+                        if (isLive) {
+                          void removeRoomWild(defender.instanceId);
+                        } else {
+                          removeWildPokemon(defender.instanceId);
+                        }
+                        const msg = `💚 ${res.recruited.nickname} si unisce per Amicizia (${
+                          added.destination === 'team' ? 'Squadra' : 'Box/PC'
+                        })!`;
+                        setAddedCaughtMsg(msg);
+                        logCombatEvent('capture', msg);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <Heart className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Recluta per Amicizia</span>
+                    </button>
+                  )}
                 </div>
 
                 <div aria-live="polite" className="space-y-2">

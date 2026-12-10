@@ -11,6 +11,7 @@ import {
   ITEM_CATEGORY_LABELS_IT,
   adjustInventory,
   applyItemToPokemon,
+  applyTmItemToPokemon,
   buyItem,
   getInventoryCount,
   getSellPrice,
@@ -38,6 +39,7 @@ const CATEGORIES: Array<{ id: ItemCategory | 'all'; label: string }> = [
   { id: 'care', label: 'Cura' },
   { id: 'evolution', label: 'Evolutivi' },
   { id: 'held', label: 'Tenuti' },
+  { id: 'tm', label: 'MT / DT' },
 ];
 
 export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
@@ -158,6 +160,24 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
       return;
     }
 
+    if (item.category === 'tm') {
+      const res = applyTmItemToPokemon(trainer, selectedPokemon, item);
+      if (res.ok) {
+        updateTrainer({ inventory: res.updatedTrainer.inventory });
+        updatePokemon(selectedPokemon.instanceId, res.updatedPokemon);
+        const msg = res.summaryIt ?? `${selectedPokemon.nickname} impara da ${item.nameIt}!`;
+        if (isLive) {
+          void appendRoomLog('info', msg);
+        } else {
+          appendCombatLog('info', msg);
+        }
+        setNotice({ ok: true, text: msg });
+      } else {
+        setNotice({ ok: false, text: res.errorIt ?? 'Impossibile usare questa MT.' });
+      }
+      return;
+    }
+
     const res = applyItemToPokemon(
       trainer,
       selectedPokemon,
@@ -185,7 +205,8 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
         item.revive ||
         item.curesStatuses ||
         item.happinessDelta ||
-        item.category === 'held',
+        item.category === 'held' ||
+        item.category === 'tm',
     );
 
   return (

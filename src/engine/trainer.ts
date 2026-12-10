@@ -211,6 +211,10 @@ export function normalizeTrainer(raw: Partial<Trainer>): Trainer {
             antiparalisi: 1,
             'cibo-pokemon': 2,
           },
+    megaCharges:
+      typeof raw.megaCharges === 'number'
+        ? Math.min(10, Math.max(0, raw.megaCharges))
+        : 10,
   };
 }
 

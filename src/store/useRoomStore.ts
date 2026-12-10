@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { executePokemonSwap } from '../engine';
 import type {
   CombatLogEntry,
   DefenseRuleMode,
   DetailedStatModifiers,
+  NpcTrainer,
   PokemonInstance,
+  PokemonSpecies,
   StatModifiers,
   WeatherId,
 } from '../types';
@@ -134,6 +137,25 @@ interface RoomStoreState {
     targetPlayerId: string,
     reward: { moneyDelta?: number; itemId?: string; itemQty?: number },
   ) => Promise<void>;
+  saveRoomNpcTrainer: (npc: NpcTrainer) => Promise<void>;
+  removeRoomNpcTrainer: (npcId: string) => Promise<void>;
+  tradeRoomItem: (
+    fromPlayerId: string,
+    toPlayerId: string,
+    itemId: string,
+    qty?: number,
+  ) => Promise<{ ok: boolean; errorIt?: string }>;
+  tradeRoomPokemon: (
+    playerAId: string,
+    pokemonAId: string,
+    playerBId: string,
+    pokemonBId: string,
+    speciesMap: Record<string, PokemonSpecies>,
+  ) => Promise<{
+    ok: boolean;
+    errorIt?: string;
+    tradeEvoNames?: string[];
+  }>;
 }
 
 function attachRoomListeners(
@@ -863,6 +885,102 @@ export const useRoomStore = create<RoomStoreState>()(
             [`players.${targetPlayerId}.lastPatchId`]: nextPatchId,
           });
         });
+      },
+
+      saveRoomNpcTrainer: async (npc) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const prev = get().roomDoc?.npcRoster ?? [];
+          const exists = prev.some((n) => n.id === npc.id);
+          const next = exists
+            ? prev.map((n) => (n.id === npc.id ? npc : n))
+            : [npc, ...prev];
+          await updateRoomFields(roomCode, { npcRoster: next });
+        });
+      },
+
+      removeRoomNpcTrainer: async (npcId) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const prev = get().roomDoc?.npcRoster ?? [];
+          await updateRoomFields(roomCode, {
+            npcRoster: prev.filter((n) => n.id !== npcId),
+          });
+        });
+      },
+
+      tradeRoomItem: async (fromPlayerId, toPlayerId, itemId, qty = 1) => {
+        const doc = get().roomDoc;
+        const fromP = doc?.players?.[fromPlayerId];
+        const toP = doc?.players?.[toPlayerId];
+        if (!doc || !fromP || !toP || fromPlayerId === toPlayerId) {
+          return { ok: false, errorIt: 'Seleziona due partecipanti diversi.' };
+        }
+        const safeQty = Math.max(1, Math.floor(qty));
+        const fromInv = { ...(fromP.inventory ?? {}) };
+        const owned = fromInv[itemId] ?? 0;
+        if (owned < safeQty) {
+          return {
+            ok: false,
+            errorIt: `${fromP.trainerName} non possiede abbastanza unità (disp.: ${owned}).`,
+          };
+        }
+        fromInv[itemId] = owned - safeQty;
+        if (fromInv[itemId] <= 0) delete fromInv[itemId];
+        const toInv = { ...(toP.inventory ?? {}) };
+        toInv[itemId] = (toInv[itemId] ?? 0) + safeQty;
+        const patchId = generatePatchId();
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            [`players.${fromPlayerId}.inventory`]: fromInv,
+            [`players.${fromPlayerId}.updatedAt`]: Date.now(),
+            [`players.${fromPlayerId}.lastPatchId`]: patchId,
+            [`players.${toPlayerId}.inventory`]: toInv,
+            [`players.${toPlayerId}.updatedAt`]: Date.now(),
+            [`players.${toPlayerId}.lastPatchId`]: patchId,
+          });
+        });
+        return { ok: true };
+      },
+
+      tradeRoomPokemon: async (
+        playerAId,
+        pokemonAId,
+        playerBId,
+        pokemonBId,
+        speciesMap,
+      ) => {
+        const doc = get().roomDoc;
+        const pA = doc?.players?.[playerAId];
+        const pB = doc?.players?.[playerBId];
+        if (!doc || !pA || !pB || playerAId === playerBId) {
+          return { ok: false, errorIt: 'Seleziona due giocatori diversi.' };
+        }
+        const swap = executePokemonSwap(
+          pA.team,
+          pokemonAId,
+          pB.team,
+          pokemonBId,
+          speciesMap,
+        );
+        if (!swap.ok) {
+          return { ok: false, errorIt: swap.errorIt };
+        }
+        const patchId = generatePatchId();
+        await runRoomMutation(get, set, async (roomCode) => {
+          await updateRoomFields(roomCode, {
+            [`players.${playerAId}.team`]: swap.updatedTeamA,
+            [`players.${playerAId}.updatedAt`]: Date.now(),
+            [`players.${playerAId}.lastPatchId`]: patchId,
+            [`players.${playerBId}.team`]: swap.updatedTeamB,
+            [`players.${playerBId}.updatedAt`]: Date.now(),
+            [`players.${playerBId}.lastPatchId`]: patchId,
+          });
+        });
+        return {
+          ok: true,
+          tradeEvoNames: swap.tradeEvolutionTriggers.map(
+            (t) => `${t.pokemon.nickname} (${t.speciesName})`,
+          ),
+        };
       },
     }),
     {

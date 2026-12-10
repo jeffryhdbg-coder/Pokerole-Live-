@@ -92,6 +92,36 @@ export const POKEBALL_CONFIGS: Record<PokeBallId, PokeBallConfig> = {
     baseDice: 4,
     descriptionIt: '4 dadi. Cura completamente PS e Stati del Pokémon alla cattura.',
   },
+  'repeat-ball': {
+    id: 'repeat-ball',
+    nameIt: 'Bis Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi (+4 se hai già catturato questa specie, tot 8).',
+  },
+  'premier-ball': {
+    id: 'premier-ball',
+    nameIt: 'Pregio Ball',
+    baseDice: 4,
+    descriptionIt: '4 dadi commemorativi (+1 Felicità iniziale alla cattura).',
+  },
+  'nest-ball': {
+    id: 'nest-ball',
+    nameIt: 'Minor Ball',
+    baseDice: 4,
+    descriptionIt: '8 dadi contro Pokémon di Rango Starter o Principiante, altrimenti 4.',
+  },
+  'safari-ball': {
+    id: 'safari-ball',
+    nameIt: 'Safari Ball',
+    baseDice: 6,
+    descriptionIt: 'Sigillo speciale da 6 dadi per Zona Safari / habitat naturali.',
+  },
+  'dynamax-ball': {
+    id: 'dynamax-ball',
+    nameIt: 'Dynamax Ball',
+    baseDice: 4,
+    descriptionIt: '8 dadi contro Pokémon Dynamax/Gigamax, altrimenti 4.',
+  },
   'master-ball': {
     id: 'master-ball',
     nameIt: 'Master Ball',
@@ -107,6 +137,8 @@ export interface CaptureOptions {
   inWater?: boolean;
   round?: number;
   defenseMode?: DefenseRuleMode;
+  alreadyOwnedSpecies?: boolean;
+  isTargetDynamax?: boolean;
 }
 
 export interface CaptureParameters {
@@ -117,6 +149,7 @@ export interface CaptureParameters {
   statusBonus: number;
   bonusSuccesses: number;
   faintedPenalty: boolean;
+  uncatchable?: boolean;
   neededRollSuccesses: number;
   probability: number;
   formulaText: string;
@@ -142,7 +175,10 @@ export function calculateCaptureParameters(
 ): CaptureParameters {
   const ball = POKEBALL_CONFIGS[ballId];
   const rankCfg = RANK_CONFIGS[wildPokemon.rank];
-  const requiredSuccesses = rankCfg.catchRequired;
+  const tag = wildPokemon.specialWildTag ?? 'none';
+  const uncatchable = tag === 'uncatchable';
+  const tagDifficultyBonus = tag === 'boss' || tag === 'shadow' ? 2 : 0;
+  const requiredSuccesses = rankCfg.catchRequired + tagDifficultyBonus;
   const defenseMode = options.defenseMode ?? 'videogame';
   const derived = calculateDerivedStats(wildPokemon, species, defenseMode);
 
@@ -168,6 +204,13 @@ export function calculateCaptureParameters(
   } else if (ballId === 'timer-ball') {
     const round = Math.max(1, options.round ?? 1);
     sealDice = Math.min(9, 4 + Math.floor((round - 1) / 2));
+  } else if (ballId === 'repeat-ball') {
+    sealDice = options.alreadyOwnedSpecies ? 8 : 4;
+  } else if (ballId === 'nest-ball') {
+    sealDice =
+      wildPokemon.rank === 'starter' || wildPokemon.rank === 'rookie' ? 8 : 4;
+  } else if (ballId === 'dynamax-ball') {
+    sealDice = options.isTargetDynamax ? 8 : 4;
   }
 
   const faintedPenalty = wildPokemon.currentHp <= 0;
@@ -186,19 +229,32 @@ export function calculateCaptureParameters(
 
   const bonusSuccesses = faintedPenalty ? 0 : hpBonus + statusBonus;
   const neededRollSuccesses = Math.max(0, requiredSuccesses - bonusSuccesses);
-  const probability = ball.isAutomatic
-    ? 1
-    : probabilityAtLeastSuccesses(sealDice, neededRollSuccesses);
+  const probability = uncatchable
+    ? 0
+    : ball.isAutomatic
+      ? 1
+      : probabilityAtLeastSuccesses(sealDice, neededRollSuccesses);
 
   const bonusParts: string[] = [];
   if (hpBonus > 0) bonusParts.push(`+${hpBonus} PS`);
   if (statusBonus > 0) bonusParts.push(`+${statusBonus} Stato`);
 
-  const formulaText = ball.isAutomatic
-    ? `Master Ball → Cattura Garantita (Richiesti: ${requiredSuccesses})`
-    : `${ball.nameIt} (${sealDice} d6)${
-        bonusParts.length > 0 ? ` ${bonusParts.join(' ')}` : ''
-      } vs ${requiredSuccesses} successi richiesti (${rankCfg.nameIt})`;
+  const tagNote =
+    tag === 'uncatchable'
+      ? ' [NON CATTURABILE]'
+      : tag === 'boss'
+        ? ' [Boss +2 diff.]'
+        : tag === 'shadow'
+          ? ' [Ombra +2 diff.]'
+          : '';
+
+  const formulaText = uncatchable
+    ? `⚠️ ${wildPokemon.nickname} non è catturabile (Flag Master).`
+    : ball.isAutomatic
+      ? `Master Ball → Cattura Garantita (Richiesti: ${requiredSuccesses}${tagNote})`
+      : `${ball.nameIt} (${sealDice} d6)${
+          bonusParts.length > 0 ? ` ${bonusParts.join(' ')}` : ''
+        } vs ${requiredSuccesses} successi richiesti (${rankCfg.nameIt}${tagNote})`;
 
   return {
     ball,
@@ -208,6 +264,7 @@ export function calculateCaptureParameters(
     statusBonus,
     bonusSuccesses,
     faintedPenalty,
+    uncatchable,
     neededRollSuccesses,
     probability,
     formulaText,
@@ -227,6 +284,18 @@ export function attemptCapture(
     ballId,
     options,
   );
+
+  if (parameters.uncatchable) {
+    return {
+      parameters,
+      roll: { dice: [], successes: 0, diceCount: 0 },
+      totalSuccesses: 0,
+      outcome: 'escaped',
+      ballDestroyed: false,
+      caughtPokemon: null,
+      summaryText: `⚠️ ${wildPokemon.nickname} non può essere catturato (flag Non Catturabile del Master).`,
+    };
+  }
 
   if (parameters.ball.isAutomatic) {
     const happiness = parameters.faintedPenalty ? 0 : 2;
@@ -266,7 +335,7 @@ export function attemptCapture(
   if (outcome === 'caught') {
     const baseHappiness = parameters.faintedPenalty
       ? 0
-      : 2 + (ballId === 'luxury-ball' ? 1 : 0);
+      : 2 + (ballId === 'luxury-ball' || ballId === 'premier-ball' ? 1 : 0);
     const baseLoyalty = parameters.faintedPenalty ? 0 : 1;
     const derived = calculateDerivedStats(
       wildPokemon,
@@ -311,4 +380,30 @@ export function attemptCapture(
  */
 export function getBallConsumptionDelta(outcome: CaptureOutcome): number {
   return outcome === 'escaped' ? 0 : -1;
+}
+
+/**
+ * Corebook 3.0 ITA: Reclutamento per Amicizia (senza Poké Ball).
+ */
+export function recruitWildByFriendship(
+  wildPokemon: PokemonInstance,
+): { ok: boolean; errorIt?: string; recruited: PokemonInstance | null } {
+  if (wildPokemon.specialWildTag === 'uncatchable') {
+    return {
+      ok: false,
+      errorIt: `${wildPokemon.nickname} ha il flag Non Catturabile e non può essere reclutato.`,
+      recruited: null,
+    };
+  }
+  return {
+    ok: true,
+    recruited: {
+      ...wildPokemon,
+      instanceId: `friend-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      isWild: false,
+      specialWildTag: 'none',
+      happiness: Math.max(3, wildPokemon.happiness),
+      loyalty: Math.max(2, wildPokemon.loyalty),
+    },
+  };
 }

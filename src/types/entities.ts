@@ -33,6 +33,7 @@ export interface PokemonInstance {
   statuses: ActiveStatus[];
   heldItem?: string;
   overcomeLimitMoveId?: string;
+  specialWildTag?: 'none' | 'boss' | 'shadow' | 'uncatchable';
   notes?: string;
 }
 
@@ -78,6 +79,7 @@ export interface Trainer {
   milestones?: TrainerMilestone[];
   badgeList?: TrainerBadge[];
   inventory?: Record<string, number>;
+  megaCharges?: number;
 }
 
 export interface CombatLogEntry {
@@ -102,6 +104,14 @@ export interface ArenaState {
   combatLog: CombatLogEntry[];
 }
 
+export interface NpcTrainer {
+  id: string;
+  name: string;
+  title: string;
+  rank: RankId;
+  team: PokemonInstance[];
+}
+
 export interface AppSavePayload {
   version: 1;
   exportedAt: string;
@@ -110,4 +120,5 @@ export interface AppSavePayload {
   team: PokemonInstance[];
   box?: PokemonInstance[];
   wildRoster: PokemonInstance[];
+  npcRoster?: NpcTrainer[];
 }

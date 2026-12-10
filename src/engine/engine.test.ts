@@ -5,12 +5,17 @@ import typeChartData from '../../public/data/typeChart.json';
 import abilitiesData from '../../public/data/abilities.json';
 import itemsData from '../../public/data/items.json';
 import {
+  HABITAT_CONFIGS,
   POKEROLE_NATURES_IT,
   RANK_CONFIGS,
   RANK_ORDER,
+  activateDynamax,
+  activateMegaEvolution,
+  activateTerastallize,
   applyDamageToPokemon,
   applyItemToPokemon,
   applyNonStackingStatChange,
+  applyTmItemToPokemon,
   attemptCapture,
   buyItem,
   calculateAccuracyPool,
@@ -20,25 +25,37 @@ import {
   calculateTrainerDerivedStats,
   canOvercomeLimits,
   createPokemonFromSpecies,
+  createSecretMasterRoll,
   detectMoveMultiHit,
   detectMoveRecoil,
   evolvePokemon,
+  executeItemTrade,
+  executePokemonSwap,
   findEvolutionCandidates,
+  generateHabitatEncounter,
+  generateHordeEncounter,
   generateWildPokemon,
   getBallConsumptionDelta,
+  getDisobedienceStatus,
+  getDynamaxMoveNameIt,
   getInventoryCount,
   getLearnableMovesForRank,
+  getMorphosynchroInfo,
   getPainPenalization,
   getRetrainTpCost,
   getSellPrice,
   getSpentPoints,
   getTypeEffectiveness,
+  getZMoveMaxEffects,
   inflictStatus,
   learnMoveOvercomeLimits,
+  maintainMegaEvolution,
   normalizeTrainer,
   probabilityAtLeastSuccesses,
   processEndOfRoundStatuses,
   rankUpPokemon,
+  recruitWildByFriendship,
+  rememberMoveWithTp,
   resolveEntryHazardsOnSwitch,
   resolveMultiHitAttack,
   resolveReaction,
@@ -47,13 +64,23 @@ import {
   rollChanceDice,
   rollDamage,
   rollDicePool,
+  rollDisobedienceCheck,
+  rollEnvChallengeEndOfRound,
   rollFleeAttempt,
   rollInitiative,
+  rollMorphosynchroStatusCure,
+  rollPokemonManeuver,
   rollPokemonSkillCheck,
   rollRecoilDamage,
   rollStatusRecovery,
+  rollTrainerManeuver,
   rollTrainerSkillCheck,
+  runCampRest,
+  runDaycareStay,
+  runTrainingSession,
   sellItem,
+  teachMoveViaTutor,
+  tickTransformationEndOfRound,
 } from './index';
 import type {
   AbilityData,
@@ -1477,6 +1504,583 @@ describe('Blocco 4: Advanced Combat (Abilities, Weather, Terrain, Screens, Hazar
     expect(flee.escaped).toBe(true);
   });
 });
+
+describe('alpha-6.S Blocco 1: Trasformazioni in Lotta & Morfosintonia', () => {
+  it('handles Mega Evolution charges, maintenance, and combat bonuses', () => {
+    const trainer = normalizeTrainer({ megaCharges: 10 });
+    const megaRes = activateMegaEvolution(trainer);
+    expect(megaRes.ok).toBe(true);
+    expect(megaRes.updatedTrainer.megaCharges).toBe(9);
+    expect(megaRes.transform.kind).toBe('mega');
+
+    const maint = maintainMegaEvolution(megaRes.updatedTrainer, megaRes.transform);
+    expect(maint.maintained).toBe(true);
+    expect(maint.updatedTrainer.megaCharges).toBe(8);
+
+    const charizard = createPokemonFromSpecies(
+      speciesMap.charizard,
+      'standard',
+      movesMap,
+    );
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    const baseDmg = calculateDamagePool(
+      {
+        attacker: charizard,
+        attackerSpecies: speciesMap.charizard,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    const megaDmg = calculateDamagePool(
+      {
+        attacker: charizard,
+        attackerSpecies: speciesMap.charizard,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        attackerTransform: megaRes.transform,
+      },
+      typeChart,
+    );
+    expect(megaDmg.rawPool).toBe(baseDmg.rawPool + 2);
+  });
+
+  it('handles Dynamax/Gigamax 3-round countdown, doubled HP, Max Move names, and +2 damage', () => {
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'standard',
+      movesMap,
+    );
+    const baseMaxHp = calculateDerivedStats(
+      pika,
+      speciesMap.pikachu,
+      'videogame',
+    ).maxHp;
+    const dyna = activateDynamax(pika, speciesMap.pikachu, 'videogame', true);
+    expect(dyna.transform.kind).toBe('gigamax');
+    expect(dyna.transform.roundsRemaining).toBe(3);
+    expect(dyna.updatedPokemon.currentHp).toBe(pika.currentHp + baseMaxHp);
+    expect(dyna.hpBonus).toBe(baseMaxHp);
+    expect(
+      getDynamaxMoveNameIt(
+        movesMap['thunder-shock'].type,
+        movesMap['thunder-shock'].category,
+      ),
+    ).toBe('Dynasaetta');
+    expect(
+      getDynamaxMoveNameIt(movesMap.growl.type, movesMap.growl.category),
+    ).toBe('Dynabarriera');
+
+    const r1 = tickTransformationEndOfRound(
+      dyna.updatedPokemon,
+      speciesMap.pikachu,
+      'videogame',
+      dyna.transform,
+    );
+    expect(r1.transform.kind).toBe('gigamax');
+    expect(r1.transform.roundsRemaining).toBe(2);
+    const r2 = tickTransformationEndOfRound(
+      r1.updatedPokemon,
+      speciesMap.pikachu,
+      'videogame',
+      r1.transform,
+    );
+    const r3 = tickTransformationEndOfRound(
+      r2.updatedPokemon,
+      speciesMap.pikachu,
+      'videogame',
+      r2.transform,
+    );
+    expect(r3.transform.kind).toBe('none');
+    expect(r3.updatedPokemon.currentHp).toBeLessThanOrEqual(baseMaxHp);
+  });
+
+  it('handles Terastallize defensive type override, Tera STAB, Z-Moves, and Morphosynchro', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'standard',
+      movesMap,
+    );
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+
+    // Bulbasaur Terastallizes to Water -> Fire (Ember) is now Resisted (-1) instead of Super Effective (+1)
+    const teraWater = activateTerastallize('Water').transform;
+    const dmgVsTera = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        defenderTransform: teraWater,
+      },
+      typeChart,
+    );
+    expect(dmgVsTera.typeEffectiveness.modifier).toBe(-1);
+
+    // Charmander Terastallizes to Fire -> same-type Tera STAB is +2!
+    const teraFire = activateTerastallize('Fire').transform;
+    const dmgTeraStab = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        attackerTransform: teraFire,
+      },
+      typeChart,
+    );
+    expect(dmgTeraStab.stab).toBe(2);
+
+    // Z-Move effects by rank & +3 damage dice
+    expect(getZMoveMaxEffects('starter')).toBe(1);
+    expect(getZMoveMaxEffects('ace')).toBe(5);
+    expect(getZMoveMaxEffects('champion')).toBe(6);
+
+    const zDmg = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        useZMove: true,
+      },
+      typeChart,
+    );
+    const normalDmg = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(zDmg.rawPool).toBe(normalDmg.rawPool + 3);
+
+    // Morphosynchro levels & status cure roll
+    charmander.happiness = 5;
+    charmander.loyalty = 5;
+    charmander.statuses = [
+      { id: 'poison', roundsElapsed: 0, treatmentSuccesses: 0 },
+    ];
+    const morpho = getMorphosynchroInfo(charmander);
+    expect(morpho.level).toBe(4);
+    expect(morpho.bondTotal).toBe(10);
+    const cure = rollMorphosynchroStatusCure(
+      charmander,
+      seqRng([6, 1, 1, 1, 1]),
+    );
+    expect(cure.cured).toBe(true);
+    expect(cure.updatedPokemon.statuses).toHaveLength(0);
+  });
+});
+
+describe('alpha-6.S Blocco 2: Riparo, Manovre Neutrali, Sfide Ambientali, Disobbedienza & Abilità Estese', () => {
+  it('applies Cover defense bonuses, Full Cover block, and Infiltrator bypass', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'standard',
+      movesMap,
+    );
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+
+    const noCover = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    const halfCover = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        defenderCover: 'half',
+      },
+      typeChart,
+    );
+    expect(halfCover.targetDefenseValue).toBe(noCover.targetDefenseValue + 2);
+
+    const fullCover = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        defenderCover: 'full',
+      },
+      typeChart,
+    );
+    expect(fullCover.immune).toBe(true);
+
+    // Infiltrator bypasses Full Cover
+    charmander.abilityId = 'infiltrator';
+    const infiltrated = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+        defenderCover: 'full',
+      },
+      typeChart,
+    );
+    expect(infiltrated.immune).toBe(false);
+  });
+
+  it('resolves Neutral Maneuvers, Disobedience checks, and Environmental Challenges', () => {
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'advanced',
+      movesMap,
+    );
+    pika.loyalty = 1;
+    const trainer = normalizeTrainer({
+      rank: 'starter',
+      socialAttributes: { cool: 3, tough: 1, beauty: 1, cute: 1, clever: 1 },
+      skills: { empathy: 2 },
+    });
+
+    const disob = getDisobedienceStatus(pika, trainer.rank);
+    expect(disob.required).toBe(true);
+    expect(disob.difficulty).toBeGreaterThanOrEqual(2);
+
+    const obeyRoll = rollDisobedienceCheck(
+      trainer,
+      pika,
+      seqRng([6, 6, 6, 6, 6]),
+    );
+    expect(obeyRoll.obeys).toBe(true);
+
+    const pkmnMan = rollPokemonManeuver(
+      pika,
+      speciesMap.pikachu,
+      'help',
+      'videogame',
+      seqRng([6, 5, 1]),
+    );
+    expect(pkmnMan.succeeded).toBe(true);
+
+    const trMan = rollTrainerManeuver(
+      trainer,
+      'stabilize',
+      seqRng([6, 5, 4, 1]),
+    );
+    expect(trMan.succeeded).toBe(true);
+
+    const envRes = rollEnvChallengeEndOfRound(
+      pika,
+      speciesMap.pikachu,
+      'sewer',
+      seqRng([6, 1]),
+    );
+    expect(envRes.triggered).toBe(true);
+    expect(envRes.statusToApply).toBe('poison');
+  });
+
+  it('applies expanded Abilities: Compound Eyes, Sniper, Filter, Tinted Lens, Mold Breaker, Fur Coat, Rough Skin', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'standard',
+      movesMap,
+      { abilityId: 'compound-eyes' },
+    );
+    const acc = calculateAccuracyPool({
+      attacker: charmander,
+      attackerSpecies: speciesMap.charmander,
+      move: movesMap.ember,
+      actionNumber: 1,
+      defenseMode: 'videogame',
+    });
+    expect(acc.extraDice).toBe(2);
+
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+      { abilityId: 'filter' },
+    );
+    const filteredHit = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([6, 6, 1, 1, 1]),
+    );
+    // Fire vs Grass is +1 Super Effective, reduced to 0 by Filter
+    expect(filteredHit.typeModifierApplied).toBe(0);
+
+    // Mold Breaker ignores Filter!
+    charmander.abilityId = 'mold-breaker';
+    const moldHit = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([6, 6, 1, 1, 1]),
+    );
+    expect(moldHit.typeModifierApplied).toBe(1);
+
+    // Rough Skin deals 1 contact recoil
+    bulba.abilityId = 'rough-skin';
+    const contactHit = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.tackle,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([5, 1, 1, 1]),
+    );
+    expect(contactHit.contactRecoilToAttacker).toBe(1);
+  });
+});
+
+describe('alpha-6.S Blocco 3: Fuori-Lotta, Mosse Avanzate (Ricorda/Tutor/MT) & Cattura Completa', () => {
+  const items = itemsData as ItemData[];
+  const itemsMap = Object.fromEntries(items.map((it) => [it.id, it])) as Record<
+    string,
+    ItemData
+  >;
+
+  it('runs Training Session, Camp Rest (with food & Mega recharge), and Daycare 1d6 PA/day', () => {
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'standard',
+      movesMap,
+    );
+    pika.currentHp = 1;
+    pika.trainingPoints = 5;
+
+    const train = runTrainingSession(
+      pika,
+      'strength',
+      'athletic',
+      2,
+      seqRng([6, 6, 5, 4]),
+    );
+    expect(train.succeeded).toBe(true);
+    expect(train.tpGained).toBeGreaterThanOrEqual(2);
+    expect(train.updatedPokemon.trainingPoints).toBe(5 + train.tpGained);
+
+    const trainer = normalizeTrainer({
+      megaCharges: 2,
+      inventory: { 'cibo-pokemon': 3 },
+    });
+    const camp = runCampRest(
+      trainer,
+      [pika],
+      speciesMap,
+      'videogame',
+      true,
+    );
+    expect(camp.foodConsumed).toBe(1);
+    expect(camp.updatedTrainer.megaCharges).toBe(10);
+    expect(camp.updatedTeam[0].currentHp).toBe(
+      calculateDerivedStats(pika, speciesMap.pikachu, 'videogame').maxHp,
+    );
+
+    const daycare = runDaycareStay(pika, 5, seqRng([6, 6, 6, 6, 6]));
+    expect(daycare.tpGained).toBe(30); // 5 * 6
+    expect(daycare.loyaltyDelta).toBe(-1);
+  });
+
+  it('handles Move Reminder (PA), Move Tutor, and direct TM usage respecting Insight+3 cap', () => {
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    bulba.knownMoveIds = ['tackle'];
+    bulba.trainingPoints = 10;
+
+    const rem = rememberMoveWithTp(bulba, speciesMap.bulbasaur, 'vine-whip', 1);
+    expect(rem.ok).toBe(true);
+    expect(rem.updatedPokemon.trainingPoints).toBe(9);
+    expect(rem.updatedPokemon.knownMoveIds).toContain('vine-whip');
+
+    const tut = teachMoveViaTutor(rem.updatedPokemon, 'surf', 3);
+    expect(tut.ok).toBe(true);
+    expect(tut.updatedPokemon.trainingPoints).toBe(6);
+    expect(tut.updatedPokemon.knownMoveIds).toContain('surf');
+
+    const trainer = normalizeTrainer({ inventory: { 'mt-protezione': 1 } });
+    const tmRes = applyTmItemToPokemon(
+      trainer,
+      tut.updatedPokemon,
+      itemsMap['mt-protezione'],
+    );
+    expect(tmRes.ok).toBe(true);
+    expect(tmRes.updatedPokemon.knownMoveIds).toContain('protect');
+    expect(getInventoryCount(tmRes.updatedTrainer, 'mt-protezione')).toBe(0);
+  });
+
+  it('handles Repeat/Premier/Nest/Safari/Dynamax Balls, specialWildTag, and Friendship Recruitment', () => {
+    const pidgey = createPokemonFromSpecies(
+      speciesMap.pidgey,
+      'starter',
+      movesMap,
+      { isWild: true },
+    );
+
+    expect(
+      calculateCaptureParameters(pidgey, speciesMap.pidgey, 'nest-ball').sealDice,
+    ).toBe(8);
+    expect(
+      calculateCaptureParameters(pidgey, speciesMap.pidgey, 'repeat-ball', {
+        alreadyOwnedSpecies: true,
+      }).sealDice,
+    ).toBe(8);
+    expect(
+      calculateCaptureParameters(pidgey, speciesMap.pidgey, 'dynamax-ball', {
+        isTargetDynamax: true,
+      }).sealDice,
+    ).toBe(8);
+    expect(
+      calculateCaptureParameters(pidgey, speciesMap.pidgey, 'safari-ball')
+        .sealDice,
+    ).toBe(6);
+
+    // Boss adds +2 required successes; Uncatchable blocks capture & friendship recruit
+    pidgey.specialWildTag = 'boss';
+    expect(
+      calculateCaptureParameters(pidgey, speciesMap.pidgey, 'poke-ball')
+        .requiredSuccesses,
+    ).toBe(RANK_CONFIGS.starter.catchRequired + 2);
+
+    pidgey.specialWildTag = 'uncatchable';
+    const blocked = attemptCapture(pidgey, speciesMap.pidgey, 'master-ball');
+    expect(blocked.caughtPokemon).toBeNull();
+    expect(recruitWildByFriendship(pidgey).ok).toBe(false);
+
+    pidgey.specialWildTag = 'none';
+    const friend = recruitWildByFriendship(pidgey);
+    expect(friend.ok).toBe(true);
+    expect(friend.recruited?.happiness).toBeGreaterThanOrEqual(3);
+    expect(friend.recruited?.loyalty).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('alpha-6.S Blocco 4: 8 Habitat, Orde (2-5), Tiri Segreti Master & Scambi (con Evoluzione da Scambio)', () => {
+  it('supports all 8 official Habitats and generates Horde encounters of 2-5 Pokémon', () => {
+    expect(Object.keys(HABITAT_CONFIGS)).toHaveLength(8);
+    const enc = generateHabitatEncounter(
+      'volcano',
+      'standard',
+      pokedex,
+      movesMap,
+      'videogame',
+      () => 0.1,
+    );
+    expect(enc.habitat.id).toBe('volcano');
+    expect(
+      enc.species.types.some((t) => HABITAT_CONFIGS.volcano.types.includes(t)),
+    ).toBe(true);
+
+    const horde = generateHordeEncounter(
+      speciesMap.pidgey,
+      'rookie',
+      4,
+      movesMap,
+      'videogame',
+    );
+    expect(horde).toHaveLength(4);
+    expect(new Set(horde.map((h) => h.instanceId)).size).toBe(4);
+  });
+
+  it('creates private Secret Master Rolls and executes Item & Pokémon trades with Trade Evolution trigger', () => {
+    const secret = createSecretMasterRoll(
+      'Percezione Boss',
+      4,
+      seqRng([6, 5, 2, 1]),
+    );
+    expect(secret.revealed).toBe(false);
+    expect(secret.successes).toBe(2);
+
+    const trA = normalizeTrainer({ inventory: { 'poke-ball': 3 } });
+    const trB = normalizeTrainer({ inventory: {} });
+    const itemTrade = executeItemTrade(trA, trB, 'poke-ball', 2);
+    expect(itemTrade.ok).toBe(true);
+    expect(getInventoryCount(itemTrade.updatedFrom, 'poke-ball')).toBe(1);
+    expect(getInventoryCount(itemTrade.updatedTo, 'poke-ball')).toBe(2);
+
+    const poliwhirl = createPokemonFromSpecies(
+      speciesMap.poliwhirl,
+      'standard',
+      movesMap,
+    );
+    const pika = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'standard',
+      movesMap,
+    );
+    const swap = executePokemonSwap(
+      [poliwhirl],
+      poliwhirl.instanceId,
+      [pika],
+      pika.instanceId,
+      speciesMap,
+    );
+    expect(swap.ok).toBe(true);
+    expect(swap.updatedTeamA[0].speciesId).toBe('pikachu');
+    expect(swap.updatedTeamB[0].speciesId).toBe('poliwhirl');
+    expect(swap.tradeEvolutionTriggers.length).toBeGreaterThanOrEqual(1);
+    expect(swap.tradeEvolutionTriggers[0].speciesName).toBe('Poliwhirl');
+  });
+});
+
+
+
+
 
 
 

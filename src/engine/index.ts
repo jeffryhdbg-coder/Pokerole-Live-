@@ -5,3 +5,7 @@ export * from './capture';
 export * from './leveling';
 export * from './trainer';
 export * from './items';
+export * from './transformations';
+export * from './maneuvers';
+export * from './outOfCombat';
+export * from './encounters';
