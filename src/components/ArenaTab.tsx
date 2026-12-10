@@ -64,6 +64,7 @@ import type {
   WeatherId,
 } from '../types';
 import { DiceTray } from './DiceTray';
+import { PlayerArenaView, type PlayerCombatantGroup } from './PlayerArenaView';
 import { RankBadge } from './RankBadge';
 import { TypeBadge } from './TypeBadge';
 
@@ -114,6 +115,7 @@ const STATUS_OPTIONS: StatusAilmentId[] = [
 ];
 
 export function ArenaTab({ data }: ArenaTabProps) {
+  const uiRole = useGameStore((s) => s.uiRole);
   const team = useGameStore((s) => s.team);
   const wildRoster = useGameStore((s) => s.wildRoster);
   const trainer = useGameStore((s) => s.trainer);
@@ -1525,6 +1527,132 @@ export function ArenaTab({ data }: ArenaTabProps) {
       </div>
     );
   };
+
+  if (uiRole === 'player') {
+    const playerGroups: PlayerCombatantGroup[] = isLive
+      ? groupedRoomCombatants.map((g) => ({
+          key: g.key,
+          label: g.label,
+          items: g.items.map((c) => ({ refId: c.refId, pokemon: c.pokemon })),
+        }))
+      : [
+          {
+            key: 'team',
+            label: 'Squadra',
+            items: team.map((pk) => ({ refId: pk.instanceId, pokemon: pk })),
+          },
+          {
+            key: 'wild',
+            label: 'Selvatici / Nemici',
+            items: wildRoster.map((pk) => ({
+              refId: pk.instanceId,
+              pokemon: pk,
+            })),
+          },
+        ].filter((g) => g.items.length > 0);
+
+    return (
+      <PlayerArenaView
+        data={data}
+        isLive={isLive}
+        roomCode={roomCode}
+        attacker={attacker}
+        defender={defender}
+        attackerSpecies={attackerSpecies}
+        defenderSpecies={defenderSpecies}
+        attackerDerived={attackerDerived}
+        defenderDerived={defenderDerived}
+        attackerRefId={attackerRefId}
+        defenderRefId={defenderRefId}
+        attackerIgnoredPain={attackerIgnoredPain}
+        defenderIgnoredPain={defenderIgnoredPain}
+        arena={activeArena}
+        groups={playerGroups}
+        activeWeather={activeWeather}
+        selectedMove={selectedMove}
+        activeMoveId={activeMoveId}
+        accuracyResult={effectiveAccuracyResult}
+        reactionResult={effectiveReactionResult}
+        damageResult={effectiveDamageResult}
+        damageApplied={effectiveDamageApplied}
+        effectsApplied={effectiveEffectsApplied}
+        attackerInit={effectiveAttackerInit}
+        defenderInit={effectiveDefenderInit}
+        ballId={effectiveBallId}
+        throwResult={effectiveThrowRollResult}
+        captureResult={effectiveCaptureResult}
+        addedCaughtMsg={addedCaughtMsg}
+        holdBackHalf={effectiveHoldBackHalf}
+        shieldActive={effectiveShieldActive}
+        extraDice={effectiveExtraDice}
+        hasClashMove={Boolean(clashMove)}
+        onSelectMove={(id) => patchLiveBattle({ selectedMoveId: id })}
+        onUseMove={() => handleRollAccuracy(true)}
+        onReaction={handleReaction}
+        onApplyDamage={handleApplyDamage}
+        onApplyEffects={() => void handleApplyMoveEffects()}
+        onEndRound={handleEndRound}
+        onSpendWill={handleSpendWillForPain}
+        onRollInitiative={(side) => {
+          const pk = side === 'attacker' ? attacker : defender;
+          const dv = side === 'attacker' ? attackerDerived : defenderDerived;
+          if (!pk || !dv) return;
+          const res = rollInitiative(dv.baseInitiative);
+          patchLiveBattle(
+            side === 'attacker' ? { attackerInit: res } : { defenderInit: res },
+          );
+          logCombatEvent(
+            'info',
+            `Iniziativa ${pk.nickname}: ${res.base} + d6(${res.die}) = ${res.total}`,
+          );
+        }}
+        onSelectCombatant={(side, id) => {
+          if (isLive) {
+            if (side === 'attacker') void setRoomAttacker(id);
+            else void setRoomDefender(id);
+          } else {
+            if (side === 'attacker') setArenaAttacker(id);
+            else setArenaDefender(id);
+            patchLiveBattle({
+              accuracyResult: null,
+              reactionResult: null,
+              damageResult: null,
+              captureResult: null,
+            });
+          }
+        }}
+        onSwap={() => {
+          if (isLive) void swapRoomCombatants();
+          else swapArenaCombatants();
+        }}
+        onSelectBall={(b) => patchLiveBattle({ ballId: b })}
+        onRollThrow={handleRollTrainerThrow}
+        onAttemptCapture={handleAttemptCapture}
+        onAddCaught={handleAddCaughtToTeam}
+        onPatchBattle={patchLiveBattle}
+        onWeather={(w) => {
+          if (isLive) void setRoomWeather(w);
+          else setWeather(w);
+        }}
+        onActionNumber={(side, n) => {
+          if (isLive) void setRoomActionNumber(side, n);
+          else setArenaActionNumber(side, n);
+        }}
+        onModifier={(side, key, val) => {
+          if (isLive) void setRoomModifier(side, key, val);
+          else setArenaModifier(side, key, val);
+        }}
+        onResetModifiers={(side) => {
+          if (isLive) void resetRoomModifiers(side);
+          else resetArenaModifiers(side);
+        }}
+        onClearLog={() => {
+          if (isLive) void clearRoomLog();
+          else clearCombatLog();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">

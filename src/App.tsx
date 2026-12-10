@@ -3,13 +3,16 @@ import { AlertCircle, Loader2 } from 'lucide-react';
 import { ArenaTab } from './components/ArenaTab';
 import { MasterTab } from './components/MasterTab';
 import { Navbar } from './components/Navbar';
+import { WelcomeRoleScreen } from './components/WelcomeRoleScreen';
 import { TeamTab } from './components/TeamTab';
 import { useGameData } from './hooks/useGameData';
 import { useGameStore } from './store/useGameStore';
 import { useRoomStore } from './store/useRoomStore';
 
 export function App() {
-  const activeTab = useGameStore((s) => s.activeTab);
+  const storedTab = useGameStore((s) => s.activeTab);
+  const uiRole = useGameStore((s) => s.uiRole);
+  const activeTab = uiRole === 'player' && storedTab === 'master' ? 'team' : storedTab;
   const roomCode = useRoomStore((s) => s.roomCode);
   const roomStatus = useRoomStore((s) => s.status);
   const { data, loading, error } = useGameData();
@@ -33,7 +36,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="min-h-dvh bg-[#0d1015] text-slate-100 flex flex-col">
+    <div className="min-h-dvh overflow-x-clip bg-[#0d1015] text-slate-100 flex flex-col">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-amber-400 focus:px-3 focus:py-2 focus:text-sm focus:font-bold focus:text-slate-950"
@@ -70,7 +73,9 @@ export function App() {
           </div>
         )}
 
-        {data && (
+        {data && uiRole === null && <WelcomeRoleScreen />}
+
+        {data && uiRole !== null && (
           <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
             {activeTab === 'team' && <TeamTab data={data} />}
             {activeTab === 'arena' && <ArenaTab data={data} />}

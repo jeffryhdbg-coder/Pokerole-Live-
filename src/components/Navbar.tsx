@@ -27,6 +27,11 @@ const TABS: Array<{ id: AppTab; label: string; icon: typeof Users }> = [
 export function Navbar() {
   const activeTab = useGameStore((s) => s.activeTab);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
+  const uiRole = useGameStore((s) => s.uiRole);
+  const setUiRole = useGameStore((s) => s.setUiRole);
+  const roomOpen = useGameStore((s) => s.roomDialogOpen);
+  const setRoomOpen = useGameStore((s) => s.setRoomDialogOpen);
+  const visibleTabs = uiRole === 'player' ? TABS.filter((t) => t.id !== 'master') : TABS;
   const defenseMode = useGameStore((s) => s.defenseMode);
   const setDefenseMode = useGameStore((s) => s.setDefenseMode);
   const trainer = useGameStore((s) => s.trainer);
@@ -51,7 +56,6 @@ export function Navbar() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const [trainerOpen, setTrainerOpen] = useState(false);
-  const [roomOpen, setRoomOpen] = useState(false);
   const [navCopied, setNavCopied] = useState(false);
   const [toast, setToast] = useState<{
     kind: 'success' | 'error';
@@ -177,9 +181,9 @@ export function Navbar() {
           <div
             role="tablist"
             aria-label="Sezioni principali"
-            className="grid grid-cols-3 gap-1 rounded-xl border border-[#283142] bg-[#10141c] p-1 md:flex"
+            className={`grid gap-1 rounded-xl border border-[#283142] bg-[#10141c] p-1 md:flex ${visibleTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}
           >
-            {TABS.map((tab) => {
+            {visibleTabs.map((tab) => {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
               return (
@@ -203,6 +207,30 @@ export function Navbar() {
             })}
           </div>
         </nav>
+
+        {uiRole && (
+          <div
+            role="group"
+            aria-label="Ruolo"
+            className="order-2 flex rounded-lg border border-[#283142] bg-[#10141c] p-0.5 text-xs md:order-3"
+          >
+            {(['player', 'master'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={uiRole === r}
+                onClick={() => setUiRole(r)}
+                className={`min-h-9 rounded-md px-3 font-semibold transition-colors ${
+                  uiRole === r
+                    ? 'bg-[#303a4f] text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {r === 'player' ? 'Giocatore' : 'Master'}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="order-2 flex flex-wrap items-center gap-2 md:order-3">
           <div className="hidden items-center gap-1.5 rounded-lg border border-[#283142] bg-[#10141c] px-2.5 py-1.5 lg:flex">

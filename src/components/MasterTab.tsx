@@ -71,6 +71,7 @@ export function MasterTab({ data }: MasterTabProps) {
   const defenseMode = useGameStore((s) => s.defenseMode);
   const wildRoster = useGameStore((s) => s.wildRoster);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
+  const setRoomDialogOpen = useGameStore((s) => s.setRoomDialogOpen);
   const addWildPokemon = useGameStore((s) => s.addWildPokemon);
   const removeWildPokemon = useGameStore((s) => s.removeWildPokemon);
   const sendWildToArenaAsDefender = useGameStore(
@@ -171,14 +172,25 @@ export function MasterTab({ data }: MasterTabProps) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-          Pannello Master — Generatore Incontri
-        </h1>
-        <p className="text-sm text-slate-400">
-          Genera rapidamente Pokémon selvatici con attributi, abilità e mosse
-          coerenti al Rango scelto e inviali direttamente nell&apos;Arena.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100">
+            Pannello Master — Generatore Incontri
+          </h1>
+          <p className="text-sm text-slate-400">
+            Genera rapidamente Pokémon selvatici con attributi, abilità e mosse
+            coerenti al Rango scelto e inviali direttamente nell&apos;Arena.
+          </p>
+        </div>
+        {!isLive && (
+          <button
+            type="button"
+            onClick={() => setRoomDialogOpen(true)}
+            className="min-h-10 rounded-lg border border-amber-400/50 px-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/10"
+          >
+            Crea Stanza Live
+          </button>
+        )}
       </div>
 
       {isLive && roomCode && (

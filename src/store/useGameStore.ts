@@ -14,6 +14,7 @@ import type {
 } from '../types';
 
 export type AppTab = 'team' | 'arena' | 'master';
+export type UiRole = 'player' | 'master';
 
 function createInitialTrainer(): Trainer {
   return {
@@ -168,6 +169,8 @@ function createInitialArena(): ArenaState {
 
 interface GameStoreState {
   activeTab: AppTab;
+  uiRole: UiRole | null;
+  roomDialogOpen: boolean;
   defenseMode: DefenseRuleMode;
   weather: WeatherId;
   trainer: Trainer;
@@ -177,6 +180,8 @@ interface GameStoreState {
   arena: ArenaState;
 
   setActiveTab: (tab: AppTab) => void;
+  setUiRole: (role: UiRole) => void;
+  setRoomDialogOpen: (open: boolean) => void;
   setDefenseMode: (mode: DefenseRuleMode) => void;
   setWeather: (weather: WeatherId) => void;
   updateTrainer: (patch: Partial<Trainer>) => void;
@@ -235,6 +240,8 @@ export const useGameStore = create<GameStoreState>()(
   persist(
     (set, get) => ({
       activeTab: 'team',
+      uiRole: null,
+      roomDialogOpen: false,
       defenseMode: 'videogame',
       weather: 'none',
       trainer: createInitialTrainer(),
@@ -244,6 +251,15 @@ export const useGameStore = create<GameStoreState>()(
       arena: createInitialArena(),
 
       setActiveTab: (tab) => set({ activeTab: tab }),
+      setUiRole: (role) =>
+        set((state) => ({
+          uiRole: role,
+          activeTab:
+            role === 'player' && state.activeTab === 'master'
+              ? 'team'
+              : state.activeTab,
+        })),
+      setRoomDialogOpen: (open) => set({ roomDialogOpen: open }),
       setDefenseMode: (mode) => set({ defenseMode: mode }),
       setWeather: (weather) => set({ weather }),
       updateTrainer: (patch) =>
@@ -629,6 +645,7 @@ export const useGameStore = create<GameStoreState>()(
       name: 'pokerole-3-companion-v1',
       partialize: (state) => ({
         activeTab: state.activeTab,
+        uiRole: state.uiRole,
         defenseMode: state.defenseMode,
         weather: state.weather,
         trainer: state.trainer,

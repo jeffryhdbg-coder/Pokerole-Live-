@@ -125,3 +125,25 @@ dialog::backdrop {
     contain: layout style paint;
   }
 }
+
+/* alpha-2.0: disclosure & tab polish (Giocatore) */
+.advanced-disclosure > summary {
+  list-style: none;
+}
+.advanced-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.advanced-disclosure > summary::after {
+  content: '▾';
+  margin-inline-start: auto;
+  color: #94a3b8;
+  transition: transform 150ms ease;
+}
+.advanced-disclosure[open] > summary::after {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .advanced-disclosure > summary::after {
+    transition: none;
+  }
+}

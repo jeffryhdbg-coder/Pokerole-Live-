@@ -57,6 +57,7 @@ import type {
   StatusAilmentId,
 } from '../types';
 import { DotTrack } from './DotTrack';
+import { PlayerSummarySheet } from './PlayerSummarySheet';
 import { RankBadge } from './RankBadge';
 import { SpeciesPicker } from './SpeciesPicker';
 import { TypeBadge } from './TypeBadge';
@@ -161,6 +162,8 @@ export function TeamTab({ data }: TeamTabProps) {
   const defenseMode = useGameStore((s) => s.defenseMode);
   const trainer = useGameStore((s) => s.trainer);
   const setActiveTab = useGameStore((s) => s.setActiveTab);
+  const uiRole = useGameStore((s) => s.uiRole);
+  const setRoomDialogOpen = useGameStore((s) => s.setRoomDialogOpen);
   const setSelectedTeamId = useGameStore((s) => s.setSelectedTeamId);
   const addPokemonToTeam = useGameStore((s) => s.addPokemonToTeam);
   const removePokemonFromTeam = useGameStore((s) => s.removePokemonFromTeam);
@@ -205,6 +208,7 @@ export function TeamTab({ data }: TeamTabProps) {
 
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [movesModalOpen, setMovesModalOpen] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
   const [rankUpBanner, setRankUpBanner] = useState<RankUpResult | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [statusToAdd, setStatusToAdd] = useState<StatusAilmentId>('paralysis');
@@ -562,6 +566,16 @@ export function TeamTab({ data }: TeamTabProps) {
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Scegli Primo Pokémon</span>
             </button>
+            {uiRole === 'player' && (
+              <button
+                type="button"
+                onClick={() => setRoomDialogOpen(true)}
+                className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#303a4f] px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-[#1c222e]"
+              >
+                <Radio className="h-4 w-4" aria-hidden="true" />
+                <span>Entra in una Stanza Live</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -581,6 +595,7 @@ export function TeamTab({ data }: TeamTabProps) {
                   type="button"
                   onClick={() => {
                     setSelectedTeamId(pkmn.instanceId);
+                    setIsEditMode(false);
                     setRankUpBanner(null);
                     setStatusFeedback(null);
                   }}
@@ -644,8 +659,57 @@ export function TeamTab({ data }: TeamTabProps) {
         )}
       </section>
 
+      {/* Player summary (read-only) */}
+      {uiRole === 'player' &&
+        !isEditMode &&
+        selectedPokemon &&
+        selectedSpecies &&
+        derived &&
+        spending && (
+          <PlayerSummarySheet
+            data={data}
+            pokemon={selectedPokemon}
+            species={selectedSpecies}
+            derived={derived}
+            skillLimit={spending.skillLimit}
+            physicalAttrs={PHYSICAL_ATTRS}
+            socialAttrs={SOCIAL_ATTRS}
+            skillGroups={SKILL_GROUPS}
+            onSendToArena={() => {
+              if (isLive) {
+                void setRoomAttacker(
+                  makeCombatantRef(roomPlayerId, selectedPokemon.instanceId),
+                );
+                setActiveTab('arena');
+              } else {
+                sendPokemonToArenaAsAttacker(selectedPokemon.instanceId);
+              }
+            }}
+            onEdit={() => setIsEditMode(true)}
+          />
+        )}
+
+      {uiRole === 'player' && isEditMode && selectedPokemon && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-3">
+          <span className="text-sm font-semibold text-amber-100">
+            Modalità Modifica: {selectedPokemon.nickname}
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsEditMode(false)}
+            className="min-h-11 rounded-lg bg-amber-400 px-4 text-sm font-bold text-slate-950 hover:bg-amber-300"
+          >
+            Fine Modifica
+          </button>
+        </div>
+      )}
+
       {/* Detailed Sheet */}
-      {selectedPokemon && selectedSpecies && derived && spending && (
+      {(uiRole !== 'player' || isEditMode) &&
+        selectedPokemon &&
+        selectedSpecies &&
+        derived &&
+        spending && (
         <section
           aria-label={`Scheda di ${selectedPokemon.nickname}`}
           className="space-y-5 rounded-2xl border border-[#283142] bg-[#151922] p-4 sm:p-6"
