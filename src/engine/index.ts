@@ -1,3 +1,4 @@
+export * from './abilities';
 export * from './dice';
 export * from './ranks';
 export * from './combat';

@@ -5,18 +5,28 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { applyNonStackingStatChange } from '../engine';
+import {
+  DEFAULT_SCENE_CLOCK,
+  applyNonStackingStatChange,
+  type GroupRewardPayload,
+} from '../engine';
 import type {
   ArenaState,
   CombatLogEntry,
   DefenseRuleMode,
+  GroupRestMode,
   PokemonInstance,
+  PokemonSpecies,
   RankId,
   StatModifiers,
   WeatherId,
 } from '../types';
 import { db, getRoomDocRef } from './firebase';
 import {
+  applyGroupRestInRoomDoc,
+  applyGroupRewardInRoomDoc,
+  applyItemTransferInRoomDoc,
+  applyMoneyTransferInRoomDoc,
   applyPokemonPatchInRoomDoc,
   createEmptyArenaState,
   createEmptyLiveBattle,
@@ -132,6 +142,7 @@ export function buildFreshRoomDocument(params: {
     updatedAt: params.now,
     defenseMode: params.defenseMode,
     weather,
+    sceneClock: { ...DEFAULT_SCENE_CLOCK },
     arena: createEmptyArenaState(),
     wildRoster: [],
     players: { [params.hostId]: hostEntry },
@@ -510,3 +521,162 @@ export async function sendWildToRoomArenaTransaction(
     );
   });
 }
+
+export async function grantRoomGroupRewardTransaction(
+  roomCode: string,
+  targetPlayerIds: string[],
+  reward: GroupRewardPayload,
+): Promise<{ affectedCount: number; affectedNames: string[] }> {
+  const ref = getRoomDocRef(normalizeRoomCode(roomCode));
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) {
+      return { affectedCount: 0, affectedNames: [] };
+    }
+    const roomDoc = snap.data() as RoomDocument;
+    const now = Date.now();
+    const res = applyGroupRewardInRoomDoc(
+      roomDoc,
+      targetPlayerIds,
+      reward,
+      generatePatchId,
+      now,
+    );
+    if (res.affectedCount === 0) {
+      return { affectedCount: 0, affectedNames: [] };
+    }
+    tx.update(
+      ref,
+      stripUndefined({
+        ...res.firestoreFields,
+        updatedAt: now,
+      }),
+    );
+    return {
+      affectedCount: res.affectedCount,
+      affectedNames: res.affectedNames,
+    };
+  });
+}
+
+export async function transferRoomMoneyTransaction(
+  roomCode: string,
+  fromPlayerId: string,
+  toPlayerId: string,
+  amount: number,
+): Promise<{ ok: boolean; errorIt?: string; amount: number }> {
+  const ref = getRoomDocRef(normalizeRoomCode(roomCode));
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) {
+      return { ok: false, errorIt: 'Stanza non trovata.', amount: 0 };
+    }
+    const roomDoc = snap.data() as RoomDocument;
+    const now = Date.now();
+    const res = applyMoneyTransferInRoomDoc(
+      roomDoc,
+      fromPlayerId,
+      toPlayerId,
+      amount,
+      generatePatchId(),
+      now,
+    );
+    if (!res.ok || !res.firestoreFields) {
+      return { ok: false, errorIt: res.errorIt, amount: 0 };
+    }
+    tx.update(
+      ref,
+      stripUndefined({
+        ...res.firestoreFields,
+        updatedAt: now,
+      }),
+    );
+    return { ok: true, amount: res.amount };
+  });
+}
+
+export async function transferRoomItemTransaction(
+  roomCode: string,
+  fromPlayerId: string,
+  toPlayerId: string,
+  itemId: string,
+  qty: number,
+): Promise<{ ok: boolean; errorIt?: string; qty: number }> {
+  const ref = getRoomDocRef(normalizeRoomCode(roomCode));
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) {
+      return { ok: false, errorIt: 'Stanza non trovata.', qty: 0 };
+    }
+    const roomDoc = snap.data() as RoomDocument;
+    const now = Date.now();
+    const res = applyItemTransferInRoomDoc(
+      roomDoc,
+      fromPlayerId,
+      toPlayerId,
+      itemId,
+      qty,
+      generatePatchId(),
+      now,
+    );
+    if (!res.ok || !res.firestoreFields) {
+      return { ok: false, errorIt: res.errorIt, qty: 0 };
+    }
+    tx.update(
+      ref,
+      stripUndefined({
+        ...res.firestoreFields,
+        updatedAt: now,
+      }),
+    );
+    return { ok: true, qty: res.qty };
+  });
+}
+
+export async function runRoomGroupRestTransaction(
+  roomCode: string,
+  targetPlayerIds: string[],
+  speciesMap: Record<string, PokemonSpecies>,
+  defenseMode: DefenseRuleMode,
+  options: { mode?: GroupRestMode; consumeFood?: boolean } = {},
+): Promise<{
+  affectedCount: number;
+  affectedNames: string[];
+  totalFoodConsumed: number;
+}> {
+  const ref = getRoomDocRef(normalizeRoomCode(roomCode));
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) {
+      return { affectedCount: 0, affectedNames: [], totalFoodConsumed: 0 };
+    }
+    const roomDoc = snap.data() as RoomDocument;
+    const now = Date.now();
+    const res = applyGroupRestInRoomDoc(
+      roomDoc,
+      targetPlayerIds,
+      speciesMap,
+      defenseMode,
+      options,
+      generatePatchId,
+      now,
+    );
+    if (res.affectedCount === 0) {
+      return { affectedCount: 0, affectedNames: [], totalFoodConsumed: 0 };
+    }
+    tx.update(
+      ref,
+      stripUndefined({
+        ...res.firestoreFields,
+        updatedAt: now,
+      }),
+    );
+    return {
+      affectedCount: res.affectedCount,
+      affectedNames: res.affectedNames,
+      totalFoodConsumed: res.totalFoodConsumed,
+    };
+  });
+}
+
+

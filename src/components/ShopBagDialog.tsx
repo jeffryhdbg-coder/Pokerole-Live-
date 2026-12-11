@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
   Backpack,
   Coins,
   Plus,
@@ -8,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  FREE_EXPENSE_PRESETS,
   ITEM_CATEGORY_LABELS_IT,
   adjustInventory,
   applyItemToPokemon,
@@ -17,6 +19,7 @@ import {
   getSellPrice,
   normalizeTrainer,
   sellItem,
+  spendFreeMoney,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
 import { useGameStore } from '../store/useGameStore';
@@ -57,6 +60,9 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
   const roomStatus = useRoomStore((s) => s.status);
   const roomCode = useRoomStore((s) => s.roomCode);
   const roomDoc = useRoomStore((s) => s.roomDoc);
+  const roomPlayerId = useRoomStore((s) => s.playerId);
+  const tradeRoomItem = useRoomStore((s) => s.tradeRoomItem);
+  const tradeRoomMoney = useRoomStore((s) => s.tradeRoomMoney);
   const appendRoomLog = useRoomStore((s) => s.appendRoomLog);
 
   const isLive = Boolean(
@@ -74,10 +80,27 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
   const [targetPokemonId, setTargetPokemonId] = useState<string>(
     team[0]?.instanceId ?? '',
   );
+  const [expenseReason, setExpenseReason] = useState<string>(
+    FREE_EXPENSE_PRESETS[0].labelIt,
+  );
+  const [expenseAmount, setExpenseAmount] = useState<number>(
+    FREE_EXPENSE_PRESETS[0].defaultCost,
+  );
+  const [transferTargetId, setTransferTargetId] = useState<string>('');
+  const [transferMoneyAmount, setTransferMoneyAmount] = useState<number>(100);
+  const [transferItemId, setTransferItemId] = useState<string>('');
+  const [transferItemQty, setTransferItemQty] = useState<number>(1);
   const [notice, setNotice] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
+
+  const otherRoomPlayers = useMemo(() => {
+    if (!isLive || !roomDoc) return [];
+    return Object.values(roomDoc.players ?? {})
+      .filter((p) => p.playerId !== roomPlayerId)
+      .sort((a, b) => a.trainerName.localeCompare(b.trainerName, 'it'));
+  }, [isLive, roomDoc, roomPlayerId]);
 
   const selectedPokemon = useMemo(
     () => team.find((p) => p.instanceId === targetPokemonId) ?? team[0] ?? null,
@@ -198,12 +221,79 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
     setNotice({ ok: res.ok, text: res.messageIt });
   };
 
+  const handleFreeExpense = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const res = spendFreeMoney(trainer, expenseAmount, expenseReason);
+    if (res.ok) {
+      updateTrainer({ money: res.updatedTrainer.money });
+      const logMsg = `🧾 ${trainer.name}: ${res.messageIt}`;
+      if (isLive) void appendRoomLog('info', logMsg);
+      else appendCombatLog('info', logMsg);
+    }
+    setNotice({ ok: res.ok, text: res.messageIt });
+  };
+
+  const ownedBagItemsAll = useMemo(
+    () => allItems.filter((it) => getInventoryCount(trainer, it.id) > 0),
+    [allItems, trainer],
+  );
+
+  const effectiveTransferTarget =
+    otherRoomPlayers.find((p) => p.playerId === transferTargetId) ??
+    otherRoomPlayers[0] ??
+    null;
+
+  const effectiveTransferItem =
+    ownedBagItemsAll.find((it) => it.id === transferItemId) ??
+    ownedBagItemsAll[0] ??
+    null;
+
+  const handleQuickMoneyTransfer = async () => {
+    if (!effectiveTransferTarget) return;
+    const res = await tradeRoomMoney(
+      roomPlayerId,
+      effectiveTransferTarget.playerId,
+      transferMoneyAmount,
+    );
+    if (res.ok) {
+      const msg = `💸 ${trainer.name} trasferisce ₽${transferMoneyAmount.toLocaleString('it-IT')} a ${effectiveTransferTarget.trainerName}.`;
+      void appendRoomLog('info', msg);
+      setNotice({ ok: true, text: msg });
+    } else {
+      setNotice({
+        ok: false,
+        text: res.errorIt ?? 'Trasferimento Pokédollari fallito.',
+      });
+    }
+  };
+
+  const handleQuickItemTransfer = async () => {
+    if (!effectiveTransferTarget || !effectiveTransferItem) return;
+    const res = await tradeRoomItem(
+      roomPlayerId,
+      effectiveTransferTarget.playerId,
+      effectiveTransferItem.id,
+      transferItemQty,
+    );
+    if (res.ok) {
+      const msg = `🎒 ${trainer.name} trasferisce ${transferItemQty}× ${effectiveTransferItem.nameIt} a ${effectiveTransferTarget.trainerName}.`;
+      void appendRoomLog('info', msg);
+      setNotice({ ok: true, text: msg });
+    } else {
+      setNotice({
+        ok: false,
+        text: res.errorIt ?? 'Trasferimento oggetto fallito.',
+      });
+    }
+  };
+
   const isUsableItem = (item: ItemData) =>
     Boolean(
       item.healHp ||
         item.healFull ||
         item.revive ||
         item.curesStatuses ||
+        item.curesLethal ||
         item.happinessDelta ||
         item.category === 'held' ||
         item.category === 'tm',
@@ -267,6 +357,163 @@ export function ShopBagDialog({ open, onClose, data }: ShopBagDialogProps) {
       </div>
 
       <div className="space-y-4 p-5">
+        {/* Spesa Libera / Servizio (Locanda, Traghetto, Cura, Rifornimenti) */}
+        <form
+          onSubmit={handleFreeExpense}
+          className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+              <Coins className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Spesa Libera / Servizio
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {FREE_EXPENSE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setExpenseReason(preset.labelIt);
+                    setExpenseAmount(preset.defaultCost);
+                  }}
+                  className="rounded border border-[#303a4f] bg-[#151922] px-2 py-0.5 text-[11px] text-slate-300 hover:bg-[#1c222e]"
+                >
+                  {preset.labelIt} (₽{preset.defaultCost})
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <input
+              type="text"
+              value={expenseReason}
+              onChange={(e) => setExpenseReason(e.target.value)}
+              placeholder="Causale (es. Locanda, Traghetto, Riparazione...)"
+              aria-label="Causale spesa libera"
+              className="min-w-40 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+            />
+            <input
+              type="number"
+              min={1}
+              step={50}
+              value={expenseAmount}
+              onChange={(e) =>
+                setExpenseAmount(Math.max(1, Math.trunc(Number(e.target.value) || 1)))
+              }
+              aria-label="Importo spesa libera in Pokédollari"
+              className="font-mono-num w-24 rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={trainer.money < expenseAmount || expenseAmount <= 0}
+              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Paga ₽{expenseAmount}
+            </button>
+          </div>
+        </form>
+
+        {/* Trasferimento Rapido in Stanza Live (₽ & qty Oggetti) */}
+        {isLive && otherRoomPlayers.length > 0 && effectiveTransferTarget && (
+          <div className="space-y-2 rounded-xl border border-sky-500/30 bg-[#10141c] p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-sky-200">
+                <ArrowRightLeft className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                Trasferimento Rapido nella Stanza Live
+              </span>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="bag-transfer-target" className="text-slate-400">
+                  Invia a:
+                </label>
+                <select
+                  id="bag-transfer-target"
+                  value={effectiveTransferTarget.playerId}
+                  onChange={(e) => setTransferTargetId(e.target.value)}
+                  className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                >
+                  {otherRoomPlayers.map((p) => (
+                    <option key={p.playerId} value={p.playerId}>
+                      {p.trainerName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  step={50}
+                  value={transferMoneyAmount}
+                  onChange={(e) =>
+                    setTransferMoneyAmount(
+                      Math.max(1, Math.trunc(Number(e.target.value) || 1)),
+                    )
+                  }
+                  aria-label="Pokédollari da inviare"
+                  className="font-mono-num min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1 text-xs text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={trainer.money < transferMoneyAmount}
+                  onClick={() => void handleQuickMoneyTransfer()}
+                  className="rounded-lg bg-amber-500/20 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
+                >
+                  Invia ₽{transferMoneyAmount}
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                <select
+                  aria-label="Oggetto dello Zaino da inviare"
+                  value={effectiveTransferItem?.id ?? ''}
+                  disabled={ownedBagItemsAll.length === 0}
+                  onChange={(e) => setTransferItemId(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100 disabled:opacity-40"
+                >
+                  {ownedBagItemsAll.length === 0 ? (
+                    <option value="">Zaino vuoto</option>
+                  ) : (
+                    ownedBagItemsAll.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.nameIt} (×{getInventoryCount(trainer, it.id)})
+                      </option>
+                    ))
+                  )}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={transferItemQty}
+                  onChange={(e) =>
+                    setTransferItemQty(
+                      Math.max(
+                        1,
+                        Math.min(99, Math.trunc(Number(e.target.value) || 1)),
+                      ),
+                    )
+                  }
+                  aria-label="Quantità oggetto da inviare"
+                  className="font-mono-num w-14 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    !effectiveTransferItem ||
+                    getInventoryCount(trainer, effectiveTransferItem.id) <
+                      transferItemQty
+                  }
+                  onClick={() => void handleQuickItemTransfer()}
+                  className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-40"
+                >
+                  Invia ×{transferItemQty}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Category pills */}
         <div className="flex flex-wrap gap-1.5">
           {CATEGORIES.map((c) => (

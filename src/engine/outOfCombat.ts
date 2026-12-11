@@ -1,3 +1,4 @@
+import { normalizeAbilityId } from './abilities';
 import { rollDicePool, type DiceRollResult } from './dice';
 import { adjustInventory, getInventoryCount } from './items';
 import { getLearnableMovesForRank } from './leveling';
@@ -6,11 +7,15 @@ import { MAX_MEGA_KEYSTONE_CHARGES } from './transformations';
 import { calculateTrainerDerivedStats, normalizeTrainer } from './trainer';
 import type {
   DefenseRuleMode,
+  GroupRestMode,
   ItemData,
   PhysicalAttributeKey,
   PokemonInstance,
   PokemonSkillKey,
   PokemonSpecies,
+  SceneClock,
+  SceneEnvironmentId,
+  TimeOfDayId,
   Trainer,
 } from '../types';
 
@@ -330,3 +335,306 @@ export function applyTmItemToPokemon(
     summaryIt: `${pokemon.nickname} impara la mossa da ${item.nameIt}!`,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Blocco 3 (alpha-1.1.S): Centro Pokémon / Riposo di Gruppo & SceneClock
+// ---------------------------------------------------------------------------
+
+/**
+ * Full medical heal at a Pokémon Center: restores all HP, Will, Statuses,
+ * Mega Charges (10/10), and completely clears Lethal Damage (0) without consuming food.
+ */
+export function runPokemonCenterRest(
+  trainerInput: Trainer,
+  team: PokemonInstance[],
+  speciesMap: Record<string, PokemonSpecies>,
+  defenseMode: DefenseRuleMode,
+): CampRestResult {
+  const trainer = normalizeTrainer(trainerInput);
+  const trDerived = calculateTrainerDerivedStats(trainer, defenseMode);
+
+  const updatedTrainer: Trainer = {
+    ...trainer,
+    currentHp: trDerived.maxHp,
+    currentWill: trDerived.maxWill,
+    statuses: [],
+    megaCharges: MAX_MEGA_KEYSTONE_CHARGES,
+  };
+
+  const updatedTeam = team.map((p) => {
+    const sp = speciesMap[p.speciesId];
+    if (!sp) return p;
+    const d = calculateDerivedStats(p, sp, defenseMode);
+    return {
+      ...p,
+      currentHp: d.maxHp,
+      currentWill: d.maxWill,
+      statuses: [],
+      lethalDamage: 0,
+    };
+  });
+
+  return {
+    updatedTrainer,
+    updatedTeam,
+    foodConsumed: 0,
+    summaryText:
+      '🏥 Centro Pokémon: PS, PV, Stati, Danni Letali (0) e Cariche Mega (10/10) completamente ripristinati!',
+  };
+}
+
+export function runPartyRest(
+  trainerInput: Trainer,
+  team: PokemonInstance[],
+  speciesMap: Record<string, PokemonSpecies>,
+  defenseMode: DefenseRuleMode,
+  options: { mode?: GroupRestMode; consumeFood?: boolean } = {},
+): CampRestResult {
+  const mode = options.mode ?? 'camp';
+  if (mode === 'pokecenter') {
+    return runPokemonCenterRest(trainerInput, team, speciesMap, defenseMode);
+  }
+  return runCampRest(
+    trainerInput,
+    team,
+    speciesMap,
+    defenseMode,
+    options.consumeFood ?? true,
+  );
+}
+
+export const DEFAULT_SCENE_CLOCK: SceneClock = {
+  day: 1,
+  timeOfDay: 'day',
+  environment: 'open',
+  sceneCount: 1,
+};
+
+export const TIME_OF_DAY_LABELS_IT: Record<TimeOfDayId, string> = {
+  day: 'Giorno',
+  night: 'Notte',
+};
+
+export const SCENE_ENVIRONMENT_LABELS_IT: Record<SceneEnvironmentId, string> = {
+  open: 'Aperto',
+  cave: 'Caverna',
+  water: 'Acqua',
+};
+
+export function normalizeSceneClock(
+  raw?: Partial<SceneClock> | null,
+): SceneClock {
+  const day =
+    typeof raw?.day === 'number' && Number.isFinite(raw.day)
+      ? Math.max(1, Math.floor(raw.day))
+      : DEFAULT_SCENE_CLOCK.day;
+  const timeOfDay: TimeOfDayId =
+    raw?.timeOfDay === 'night' ? 'night' : 'day';
+  const environment: SceneEnvironmentId =
+    raw?.environment === 'cave' || raw?.environment === 'water'
+      ? raw.environment
+      : 'open';
+  const sceneCount =
+    typeof raw?.sceneCount === 'number' && Number.isFinite(raw.sceneCount)
+      ? Math.max(1, Math.floor(raw.sceneCount))
+      : DEFAULT_SCENE_CLOCK.sceneCount;
+
+  return {
+    day,
+    timeOfDay,
+    environment,
+    sceneCount,
+  };
+}
+
+/**
+ * Automatically maps SceneClock (`night`, `cave`, `water`) to Dusk Ball & Dive Ball
+ * capture parameters while allowing explicit per-encounter overrides in Arena.
+ */
+export function deriveCaptureFlagsFromSceneClock(
+  clockInput?: Partial<SceneClock> | null,
+  overrides?: {
+    isNight?: boolean | null;
+    inCave?: boolean | null;
+    inWater?: boolean | null;
+  },
+): {
+  isNight: boolean;
+  inCave: boolean;
+  inWater: boolean;
+  hasOverride: boolean;
+} {
+  const clock = normalizeSceneClock(clockInput);
+  const isNight =
+    typeof overrides?.isNight === 'boolean'
+      ? overrides.isNight
+      : clock.timeOfDay === 'night';
+  const inCave =
+    typeof overrides?.inCave === 'boolean'
+      ? overrides.inCave
+      : clock.environment === 'cave';
+  const inWater =
+    typeof overrides?.inWater === 'boolean'
+      ? overrides.inWater
+      : clock.environment === 'water';
+  const hasOverride =
+    typeof overrides?.isNight === 'boolean' ||
+    typeof overrides?.inCave === 'boolean' ||
+    typeof overrides?.inWater === 'boolean';
+
+  return { isNight, inCave, inWater, hasOverride };
+}
+
+export function advanceSceneClock(
+  currentInput: Partial<SceneClock> | null | undefined,
+  action: 'next-scene' | 'toggle-time' | 'next-day',
+): {
+  nextClock: SceneClock;
+  dayChanged: boolean;
+  sceneChanged: boolean;
+} {
+  const cur = normalizeSceneClock(currentInput);
+  if (action === 'next-scene') {
+    return {
+      nextClock: {
+        ...cur,
+        sceneCount: cur.sceneCount + 1,
+      },
+      dayChanged: false,
+      sceneChanged: true,
+    };
+  }
+  if (action === 'toggle-time') {
+    if (cur.timeOfDay === 'day') {
+      return {
+        nextClock: {
+          ...cur,
+          timeOfDay: 'night',
+          sceneCount: cur.sceneCount + 1,
+        },
+        dayChanged: false,
+        sceneChanged: true,
+      };
+    }
+    return {
+      nextClock: {
+        ...cur,
+        day: cur.day + 1,
+        timeOfDay: 'day',
+        sceneCount: cur.sceneCount + 1,
+      },
+      dayChanged: true,
+      sceneChanged: true,
+    };
+  }
+  return {
+    nextClock: {
+      ...cur,
+      day: cur.day + 1,
+      timeOfDay: 'day',
+      sceneCount: cur.sceneCount + 1,
+    },
+    dayChanged: true,
+    sceneChanged: true,
+  };
+}
+
+export interface NarrativeAbilityReminder {
+  ownerName?: string;
+  pokemonId: string;
+  pokemonNickname: string;
+  abilityId: string;
+  abilityNameIt: string;
+  trigger: 'scene' | 'day';
+  noteIt: string;
+}
+
+interface NarrativeAbilityMeta {
+  nameIt: string;
+  trigger: 'scene' | 'day';
+  noteIt: string;
+}
+
+const NARRATIVE_ABILITY_REMINDERS: Record<string, NarrativeAbilityMeta> = {
+  raccolta: {
+    nameIt: 'Raccolta',
+    trigger: 'scene',
+    noteIt: 'Può aver trovato un oggetto a fine scena (a discrezione del Master).',
+  },
+  pickup: {
+    nameIt: 'Raccolta',
+    trigger: 'scene',
+    noteIt: 'Può aver trovato un oggetto a fine scena (a discrezione del Master).',
+  },
+  raccattapalle: {
+    nameIt: 'Raccattapalle',
+    trigger: 'scene',
+    noteIt: 'Può recuperare una Poké Ball fallita durante la scena.',
+  },
+  'ball-fetch': {
+    nameIt: 'Raccattapalle',
+    trigger: 'scene',
+    noteIt: 'Può recuperare una Poké Ball fallita durante la scena.',
+  },
+  mielincetta: {
+    nameIt: 'Mielincetta',
+    trigger: 'day',
+    noteIt: 'Ottiene 1 vasetto di Miele di qualità oggi (vendibile anche a ₽200).',
+  },
+  'honey-gather': {
+    nameIt: 'Mielincetta',
+    trigger: 'day',
+    noteIt: 'Ottiene 1 vasetto di Miele di qualità oggi (vendibile anche a ₽200).',
+  },
+  rigenergia: {
+    nameIt: 'Rigenergia',
+    trigger: 'day',
+    noteIt: 'Cura autonomamente fino a 4 PS o 2 Danni Letali fuori lotta oggi.',
+  },
+  regenerator: {
+    nameIt: 'Rigenergia',
+    trigger: 'day',
+    noteIt: 'Cura autonomamente fino a 4 PS o 2 Danni Letali fuori lotta oggi.',
+  },
+  'forza-chimica': {
+    nameIt: 'Forza Chimica',
+    trigger: 'day',
+    noteIt: 'Ricaricata la copia abilità giornaliera (1 volta ogni 24 ore).',
+  },
+  'power-of-alchemy': {
+    nameIt: 'Forza Chimica',
+    trigger: 'day',
+    noteIt: 'Ricaricata la copia abilità giornaliera (1 volta ogni 24 ore).',
+  },
+};
+
+/**
+ * Collects lightweight reminders for narrative/daily/scene abilities (e.g. Raccolta, Mielincetta)
+ * present across one or more Pokémon teams when the scene or day advances.
+ */
+export function getNarrativeAbilityReminders(
+  roster: Array<{ ownerName?: string; pokemon: PokemonInstance }>,
+  event: 'scene' | 'day' | 'all',
+): NarrativeAbilityReminder[] {
+  const reminders: NarrativeAbilityReminder[] = [];
+  for (const entry of roster) {
+    const rawId = (entry.pokemon.abilityId ?? '').trim().toLowerCase();
+    const normId = normalizeAbilityId(rawId);
+    const meta =
+      NARRATIVE_ABILITY_REMINDERS[rawId] ??
+      NARRATIVE_ABILITY_REMINDERS[normId];
+    if (!meta) continue;
+    if (event === 'scene' && meta.trigger !== 'scene') continue;
+    reminders.push({
+      ownerName: entry.ownerName,
+      pokemonId: entry.pokemon.instanceId,
+      pokemonNickname: entry.pokemon.nickname,
+      abilityId: entry.pokemon.abilityId,
+      abilityNameIt: meta.nameIt,
+      trigger: meta.trigger,
+      noteIt: meta.noteIt,
+    });
+  }
+  return reminders;
+}
+

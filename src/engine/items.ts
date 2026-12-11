@@ -197,6 +197,7 @@ export function applyItemToPokemon(
   let nextHp = pokemon.currentHp;
   let nextStatuses = [...pokemon.statuses];
   let nextHappiness = pokemon.happiness;
+  let nextLethalDamage = pokemon.lethalDamage ?? 0;
   const effects: string[] = [];
 
   if (item.healFull) {
@@ -208,6 +209,17 @@ export function applyItemToPokemon(
     const healed = nextHp - before;
     if (healed > 0) {
       effects.push(`+${healed} PS (${nextHp}/${derived.maxHp})`);
+    }
+  }
+
+  if (item.curesLethal && item.curesLethal > 0 && nextLethalDamage > 0) {
+    const beforeLethal = nextLethalDamage;
+    nextLethalDamage = Math.max(0, nextLethalDamage - item.curesLethal);
+    const curedLethal = beforeLethal - nextLethalDamage;
+    if (curedLethal > 0) {
+      effects.push(
+        `−${curedLethal} ${curedLethal === 1 ? 'Danno Letale' : 'Danni Letali'}`,
+      );
     }
   }
 
@@ -251,6 +263,9 @@ export function applyItemToPokemon(
     currentHp: nextHp,
     statuses: nextStatuses,
     happiness: nextHappiness,
+    ...(pokemon.lethalDamage !== undefined || nextLethalDamage > 0
+      ? { lethalDamage: nextLethalDamage }
+      : {}),
   };
 
   return {
@@ -261,4 +276,114 @@ export function applyItemToPokemon(
   };
 }
 
+export interface FreeExpensePreset {
+  id: string;
+  labelIt: string;
+  defaultCost: number;
+}
+
+export const FREE_EXPENSE_PRESETS: readonly FreeExpensePreset[] = [
+  { id: 'inn', labelIt: 'Locanda / Alloggio', defaultCost: 300 },
+  { id: 'ferry', labelIt: 'Traghetto / Biglietto', defaultCost: 200 },
+  { id: 'care', labelIt: 'Cura / Servizi', defaultCost: 150 },
+  { id: 'supplies', labelIt: 'Rifornimenti / Pasto', defaultCost: 100 },
+];
+
+/**
+ * Deducts a free-form Pokédollar expense (inn, ferry, supplies, service) from a Trainer.
+ */
+export function spendFreeMoney(
+  trainer: Trainer,
+  amount: number,
+  reasonIt?: string,
+): TradeResult {
+  const cost = Math.floor(amount);
+  if (!Number.isFinite(cost) || cost <= 0) {
+    return {
+      ok: false,
+      updatedTrainer: trainer,
+      totalPrice: 0,
+      messageIt: 'Inserisci un importo valido maggiore di ₽0.',
+    };
+  }
+  if (trainer.money < cost) {
+    return {
+      ok: false,
+      updatedTrainer: trainer,
+      totalPrice: cost,
+      messageIt: `Pokédollari insufficienti: servono ₽${cost} (hai ₽${trainer.money}).`,
+    };
+  }
+  const cleanReason = reasonIt?.trim() || 'Spesa / Servizio';
+  return {
+    ok: true,
+    updatedTrainer: {
+      ...trainer,
+      money: trainer.money - cost,
+    },
+    totalPrice: cost,
+    messageIt: `Pagato ₽${cost} per ${cleanReason}.`,
+  };
+}
+
+export interface GroupRewardPayload {
+  /** Positive for reward (+₽), negative for group expense/fee (−₽). */
+  moneyDelta?: number;
+  /** Training Points (+PA) granted to each active Pokémon in team. */
+  tpDelta?: number;
+  /** Item ID from items.json to grant/adjust. */
+  itemId?: string;
+  /** Quantity N of itemId to grant (or negative to deduct). */
+  itemQty?: number;
+}
+
+/**
+ * Pure helper applying a batch reward/expense (₽, +PA to active team, N× item)
+ * to a Trainer and their active Pokémon team.
+ */
+export function applyRewardToTrainerAndTeam(
+  trainerInput: Trainer,
+  team: PokemonInstance[],
+  reward: GroupRewardPayload,
+): {
+  updatedTrainer: Trainer;
+  updatedTeam: PokemonInstance[];
+  actualMoneyDelta: number;
+  tpDeltaApplied: number;
+  itemQtyApplied: number;
+} {
+  let updatedTrainer: Trainer = { ...trainerInput };
+  const rawMoneyDelta = Math.trunc(reward.moneyDelta ?? 0);
+  const beforeMoney = Math.max(0, updatedTrainer.money ?? 0);
+  const nextMoney = Math.max(0, beforeMoney + rawMoneyDelta);
+  updatedTrainer = { ...updatedTrainer, money: nextMoney };
+
+  let itemQtyApplied = 0;
+  const rawItemQty = Math.trunc(reward.itemQty ?? 0);
+  if (reward.itemId && rawItemQty !== 0) {
+    const beforeQty = getInventoryCount(updatedTrainer, reward.itemId);
+    updatedTrainer = adjustInventory(updatedTrainer, reward.itemId, rawItemQty);
+    const afterQty = getInventoryCount(updatedTrainer, reward.itemId);
+    itemQtyApplied = afterQty - beforeQty;
+  }
+
+  const tpDeltaApplied = Math.trunc(reward.tpDelta ?? 0);
+  const updatedTeam =
+    tpDeltaApplied !== 0
+      ? team.map((p) => ({
+          ...p,
+          trainingPoints: Math.max(0, p.trainingPoints + tpDeltaApplied),
+        }))
+      : team;
+
+  return {
+    updatedTrainer,
+    updatedTeam,
+    actualMoneyDelta: nextMoney - beforeMoney,
+    tpDeltaApplied,
+    itemQtyApplied,
+  };
+}
+
 export { HELD_ITEM_EFFECTS, getHeldItemEffect } from './heldItems';
+

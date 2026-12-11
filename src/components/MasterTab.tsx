@@ -1,34 +1,58 @@
 import { useState } from 'react';
 import {
   BookmarkPlus,
+  Coins,
   Crown,
   Dices,
   Eye,
   EyeOff,
   Gift,
+  Heart,
+  Moon,
   Play,
   Radio,
   RefreshCw,
+  Sparkles,
+  Sun,
   Swords,
   Trash2,
   Users,
 } from 'lucide-react';
 import {
   HABITAT_CONFIGS,
+  MASTER_CHEAT_SHEET,
+  NEUTRAL_MANEUVERS,
   RANK_CONFIGS,
   RANK_ORDER,
+  SCENE_ENVIRONMENT_LABELS_IT,
+  TIME_OF_DAY_LABELS_IT,
+  advanceSceneClock,
   calculateDerivedStats,
   createSecretMasterRoll,
   generateHabitatEncounter,
   generateHordeEncounter,
+  generateQuickLootForRank,
+  generateQuickNpcProfile,
+  generateTravelComplication,
   generateWildPokemon,
   getEffectiveAttributeMax,
+  getNarrativeAbilityReminders,
+  normalizeSceneClock,
+  normalizeTrainer,
   rollInitiative,
+  type GroupRewardPayload,
   type HabitatId,
+  type NarrativeAbilityReminder,
+  type NeutralManeuverId,
+  type QuickLootResult,
+  type QuickNpcCategory,
+  type QuickNpcProfile,
   type SecretRollEntry,
+  type TravelComplication,
 } from '../engine';
 import type { GameData } from '../hooks/useGameData';
 import {
+  DEFAULT_ROOM_PLAYER_MONEY,
   buildRoomCombatants,
   makeCombatantRef,
   type InitiativeEntry,
@@ -36,11 +60,15 @@ import {
 import { useGameStore } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
 import type {
+  GroupRestMode,
   NpcTrainer,
   PhysicalAttributeKey,
   PokemonInstance,
   PokemonSkillKey,
   RankId,
+  SceneClock,
+  SceneEnvironmentId,
+  TimeOfDayId,
   WildArchetype,
 } from '../types';
 import { DotTrack } from './DotTrack';
@@ -86,6 +114,8 @@ const SKILL_LABELS: Record<PokemonSkillKey, string> = {
 
 export function MasterTab({ data }: MasterTabProps) {
   const defenseMode = useGameStore((s) => s.defenseMode);
+  const localSceneClock = useGameStore((s) => s.sceneClock);
+  const rawTrainer = useGameStore((s) => s.trainer);
   const team = useGameStore((s) => s.team);
   const wildRoster = useGameStore((s) => s.wildRoster);
   const npcRoster = useGameStore((s) => s.npcRoster);
@@ -98,6 +128,9 @@ export function MasterTab({ data }: MasterTabProps) {
   );
   const saveNpcTrainer = useGameStore((s) => s.saveNpcTrainer);
   const removeNpcTrainer = useGameStore((s) => s.removeNpcTrainer);
+  const updateSceneClock = useGameStore((s) => s.updateSceneClock);
+  const applyLocalGroupReward = useGameStore((s) => s.applyLocalGroupReward);
+  const applyLocalPartyRest = useGameStore((s) => s.applyLocalPartyRest);
   const appendCombatLog = useGameStore((s) => s.appendCombatLog);
 
   const roomStatus = useRoomStore((s) => s.status);
@@ -114,10 +147,14 @@ export function MasterTab({ data }: MasterTabProps) {
   const setRoomHideEnemyDetails = useRoomStore(
     (s) => s.setRoomHideEnemyDetails,
   );
+  const setRoomSceneClock = useRoomStore((s) => s.setRoomSceneClock);
   const grantRoomPlayerReward = useRoomStore((s) => s.grantRoomPlayerReward);
+  const grantRoomGroupReward = useRoomStore((s) => s.grantRoomGroupReward);
+  const runRoomGroupRest = useRoomStore((s) => s.runRoomGroupRest);
   const saveRoomNpcTrainer = useRoomStore((s) => s.saveRoomNpcTrainer);
   const removeRoomNpcTrainer = useRoomStore((s) => s.removeRoomNpcTrainer);
   const tradeRoomItem = useRoomStore((s) => s.tradeRoomItem);
+  const tradeRoomMoney = useRoomStore((s) => s.tradeRoomMoney);
   const tradeRoomPokemon = useRoomStore((s) => s.tradeRoomPokemon);
   const appendRoomLog = useRoomStore((s) => s.appendRoomLog);
 
@@ -128,15 +165,30 @@ export function MasterTab({ data }: MasterTabProps) {
   );
   const activeDefenseMode =
     isLive && roomDoc ? roomDoc.defenseMode : defenseMode;
+  const activeSceneClock =
+    isLive && roomDoc
+      ? normalizeSceneClock(roomDoc.sceneClock)
+      : normalizeSceneClock(localSceneClock);
   const activeWildRoster = isLive && roomDoc ? roomDoc.wildRoster : wildRoster;
   const activeNpcRoster =
     isLive && roomDoc ? (roomDoc.npcRoster ?? []) : npcRoster;
+  const localTrainer = normalizeTrainer(rawTrainer);
 
   const [localInitOrder, setLocalInitOrder] = useState<InitiativeEntry[]>([]);
   const [localTurnIndex, setLocalTurnIndex] = useState<number>(0);
   const [rewardItemId, setRewardItemId] = useState<string>(
     data.items[0]?.id ?? 'poke-ball',
   );
+  const [rewardItemQty, setRewardItemQty] = useState<number>(1);
+  const [groupMoneyDelta, setGroupMoneyDelta] = useState<number>(500);
+  const [groupTpDelta, setGroupTpDelta] = useState<number>(1);
+  const [selectedRewardPlayerIds, setSelectedRewardPlayerIds] = useState<
+    string[] | null
+  >(null);
+  const [consumeRestFood, setConsumeRestFood] = useState<boolean>(true);
+  const [sceneReminders, setSceneReminders] = useState<
+    NarrativeAbilityReminder[]
+  >([]);
   const [masterToast, setMasterToast] = useState<string | null>(null);
 
   // Blocco 4 state: Habitat, Horde, NPC Roster, Secret Rolls, Live Trade
@@ -153,8 +205,25 @@ export function MasterTab({ data }: MasterTabProps) {
   const [tradeItemId, setTradeItemId] = useState<string>(
     data.items[0]?.id ?? 'poke-ball',
   );
+  const [tradeItemQty, setTradeItemQty] = useState<number>(1);
+  const [tradeMoneyAmount, setTradeMoneyAmount] = useState<number>(200);
   const [tradePkmnAId, setTradePkmnAId] = useState<string>('');
   const [tradePkmnBId, setTradePkmnBId] = useState<string>('');
+
+  // Toolkit Rapido Master (alpha-1.1.S Blocco 4): Cheat-Sheet & 3 micro-generatori
+  const [cheatSheetOpen, setCheatSheetOpen] = useState<boolean>(false);
+  const [quickNpcCat, setQuickNpcCat] = useState<QuickNpcCategory>('any');
+  const [quickNpcResult, setQuickNpcResult] = useState<QuickNpcProfile | null>(
+    null,
+  );
+  const [travelEnvFilter, setTravelEnvFilter] = useState<
+    SceneEnvironmentId | 'any'
+  >('any');
+  const [travelResult, setTravelResult] = useState<TravelComplication | null>(
+    null,
+  );
+  const [lootRank, setLootRank] = useState<RankId>('rookie');
+  const [lootResult, setLootResult] = useState<QuickLootResult | null>(null);
 
   const activeInitOrder =
     isLive && roomDoc?.initiativeOrder
@@ -307,6 +376,164 @@ export function MasterTab({ data }: MasterTabProps) {
       })
     : [];
 
+  const defaultRewardTargets = roomParticipants.some((p) => p.role === 'player')
+    ? roomParticipants
+        .filter((p) => p.role === 'player')
+        .map((p) => p.playerId)
+    : roomParticipants.map((p) => p.playerId);
+
+  const effectiveRewardTargetIds = (
+    selectedRewardPlayerIds ?? defaultRewardTargets
+  ).filter((id) => roomParticipants.some((p) => p.playerId === id));
+
+  const toggleRewardTarget = (playerId: string) => {
+    const cur = effectiveRewardTargetIds;
+    const next = cur.includes(playerId)
+      ? cur.filter((id) => id !== playerId)
+      : [...cur, playerId];
+    setSelectedRewardPlayerIds(next);
+  };
+
+  const handleExecuteGroupReward = async (reward: GroupRewardPayload) => {
+    const parts: string[] = [];
+    const mDelta = Math.trunc(reward.moneyDelta ?? 0);
+    const tpDelta = Math.trunc(reward.tpDelta ?? 0);
+    const iQty = Math.trunc(reward.itemQty ?? 0);
+
+    if (mDelta !== 0) {
+      parts.push(
+        `${mDelta > 0 ? '+' : '−'}₽${Math.abs(mDelta).toLocaleString('it-IT')}`,
+      );
+    }
+    if (tpDelta !== 0) {
+      parts.push(`${tpDelta > 0 ? '+' : ''}${tpDelta} PA (squadra)`);
+    }
+    if (reward.itemId && iQty !== 0) {
+      const itemName = data.itemsMap[reward.itemId]?.nameIt ?? reward.itemId;
+      parts.push(`${iQty > 0 ? '+' : ''}${iQty}× ${itemName}`);
+    }
+
+    if (parts.length === 0) {
+      setMasterToast('Imposta un valore diverso da 0 prima di applicare.');
+      return;
+    }
+
+    if (isLive) {
+      if (effectiveRewardTargetIds.length === 0) {
+        setMasterToast('Seleziona almeno un partecipante destinatario.');
+        return;
+      }
+      const res = await grantRoomGroupReward(effectiveRewardTargetIds, reward);
+      if (res.affectedCount > 0) {
+        const msg = `💰 [Master] ${parts.join(', ')} → ${res.affectedNames.join(', ')}.`;
+        setMasterToast(msg);
+        void appendRoomLog('info', msg);
+      } else {
+        setMasterToast('Nessun partecipante aggiornato.');
+      }
+    } else {
+      applyLocalGroupReward(reward);
+      const msg = `💰 [Master Locale] ${parts.join(', ')} → ${localTrainer.name}.`;
+      setMasterToast(msg);
+      appendCombatLog('info', msg);
+    }
+  };
+
+  const collectNarrativeRoster = () => {
+    if (isLive && roomParticipants.length > 0) {
+      return roomParticipants.flatMap((p) =>
+        (p.team ?? []).map((pokemon) => ({
+          ownerName: p.trainerName,
+          pokemon,
+        })),
+      );
+    }
+    return team.map((pokemon) => ({
+      ownerName: localTrainer.name,
+      pokemon,
+    }));
+  };
+
+  const handleUpdateSceneClock = async (
+    nextClock: SceneClock,
+    reminderEvent?: 'scene' | 'day',
+    logPrefix?: string,
+  ) => {
+    if (isLive) {
+      await setRoomSceneClock(nextClock);
+    } else {
+      updateSceneClock(nextClock);
+    }
+
+    if (reminderEvent) {
+      const reminders = getNarrativeAbilityReminders(
+        collectNarrativeRoster(),
+        reminderEvent,
+      );
+      setSceneReminders(reminders);
+      const clockLabel = `Giorno ${nextClock.day} • ${TIME_OF_DAY_LABELS_IT[nextClock.timeOfDay]} • ${SCENE_ENVIRONMENT_LABELS_IT[nextClock.environment]} (Scena #${nextClock.sceneCount})`;
+      const remNote =
+        reminders.length > 0
+          ? ` — Promemoria abilità: ${reminders.map((r) => `${r.pokemonNickname} (${r.abilityNameIt})`).join(', ')}`
+          : '';
+      const msg = `🕒 [Master] ${logPrefix ?? 'Scena aggiornata'}: ${clockLabel}${remNote}.`;
+      setMasterToast(msg);
+      if (isLive) void appendRoomLog('info', msg);
+      else appendCombatLog('info', msg);
+    }
+  };
+
+  const handleAdvanceSceneAction = (
+    action: 'next-scene' | 'toggle-time' | 'next-day',
+  ) => {
+    const { nextClock, dayChanged } = advanceSceneClock(
+      activeSceneClock,
+      action,
+    );
+    const label =
+      action === 'next-day'
+        ? 'Nuovo Giorno'
+        : action === 'toggle-time'
+          ? dayChanged
+            ? 'Alba / Nuovo Giorno'
+            : 'Cambio Fascia Oraria'
+          : 'Nuova Scena';
+    void handleUpdateSceneClock(nextClock, dayChanged ? 'day' : 'scene', label);
+  };
+
+  const handleExecuteGroupRest = async (mode: GroupRestMode) => {
+    const consumeFood = mode === 'camp' ? consumeRestFood : false;
+    if (isLive) {
+      if (effectiveRewardTargetIds.length === 0) {
+        setMasterToast('Seleziona almeno un partecipante destinatario.');
+        return;
+      }
+      const res = await runRoomGroupRest(
+        effectiveRewardTargetIds,
+        data.speciesMap,
+        { mode, consumeFood },
+      );
+      if (res.affectedCount > 0) {
+        const msg =
+          mode === 'pokecenter'
+            ? `🏥 [Master] Centro Pokémon di Gruppo: cura completa (PS, PV, Stati, Danni Letali 0, Cariche Mega 10/10) → ${res.affectedNames.join(', ')}.`
+            : `⛺ [Master] Accampamento di Gruppo: riposo applicato${
+                consumeFood
+                  ? ` (${res.totalFoodConsumed} razioni Cibo Pokémon consumate)`
+                  : ' (senza consumo razioni)'
+              } → ${res.affectedNames.join(', ')}.`;
+        setMasterToast(msg);
+        void appendRoomLog('info', msg);
+      } else {
+        setMasterToast('Nessun partecipante aggiornato.');
+      }
+    } else {
+      const res = applyLocalPartyRest(data.speciesMap, { mode, consumeFood });
+      setMasterToast(res.summaryText);
+      appendCombatLog('info', res.summaryText);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -319,15 +546,31 @@ export function MasterTab({ data }: MasterTabProps) {
             coerenti al Rango scelto e inviali direttamente nell&apos;Arena.
           </p>
         </div>
-        {!isLive && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setRoomDialogOpen(true)}
-            className="min-h-10 rounded-lg border border-amber-400/50 px-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/10"
+            aria-expanded={cheatSheetOpen}
+            aria-pressed={cheatSheetOpen}
+            onClick={() => setCheatSheetOpen((v) => !v)}
+            className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold transition-colors ${
+              cheatSheetOpen
+                ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                : 'border-[#303a4f] bg-[#151922] text-slate-200 hover:bg-[#1c222e]'
+            }`}
           >
-            Crea Stanza Live
+            <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
+            <span>{cheatSheetOpen ? 'Chiudi Cheat-Sheet' : 'Cheat-Sheet Rapido'}</span>
           </button>
-        )}
+          {!isLive && (
+            <button
+              type="button"
+              onClick={() => setRoomDialogOpen(true)}
+              className="min-h-10 rounded-lg border border-amber-400/50 px-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/10"
+            >
+              Crea Stanza Live
+            </button>
+          )}
+        </div>
       </div>
 
       {isLive && roomCode && (
@@ -348,6 +591,379 @@ export function MasterTab({ data }: MasterTabProps) {
           </span>
         </div>
       )}
+
+      {/* Blocco 4 (alpha-1.1.S): Cheat-Sheet Rapido Corebook 3.0 (1 clic) */}
+      {cheatSheetOpen && (
+        <section
+          aria-label="Cheat-Sheet Rapido Regole Corebook 3.0"
+          className="space-y-3 rounded-2xl border border-sky-500/35 bg-[#151922] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-bold text-sky-100">
+              <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
+              <span>Cheat-Sheet Rapido — Tabelle Essenziali (Corebook 3.0)</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => setCheatSheetOpen(false)}
+              className="rounded-lg border border-[#303a4f] bg-[#10141c] px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-[#1c222e]"
+            >
+              Chiudi
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {/* 1. Difficoltà Prove */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+              <h3 className="font-bold text-amber-300">
+                1. Difficoltà Prove Fuori Lotta
+              </h3>
+              <ul className="space-y-1.5">
+                {MASTER_CHEAT_SHEET.difficulties.map((row) => (
+                  <li
+                    key={row.labelIt}
+                    className="border-b border-[#1c222e] pb-1 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">
+                        {row.labelIt}
+                      </span>
+                      <span className="font-mono-num rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-bold text-amber-200">
+                        {row.valueIt}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">{row.noteIt}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* 2. Penalità Dolore */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+              <h3 className="font-bold text-red-300">
+                2. Penalità da Dolore &amp; PV
+              </h3>
+              <ul className="space-y-1.5">
+                {MASTER_CHEAT_SHEET.painPenalties.map((row) => (
+                  <li
+                    key={row.labelIt}
+                    className="border-b border-[#1c222e] pb-1 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">
+                        {row.labelIt}
+                      </span>
+                      <span className="font-mono-num rounded bg-red-500/15 px-1.5 py-0.5 text-[11px] font-bold text-red-200">
+                        {row.valueIt}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">{row.noteIt}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* 3. Stati Alterati */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+              <h3 className="font-bold text-violet-300">
+                3. Stati Alterati Principali
+              </h3>
+              <ul className="space-y-1.5">
+                {MASTER_CHEAT_SHEET.statusEffects.map((row) => (
+                  <li
+                    key={row.labelIt}
+                    className="border-b border-[#1c222e] pb-1 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">
+                        {row.labelIt}
+                      </span>
+                      <span className="font-mono-num rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-bold text-violet-200">
+                        {row.valueIt}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">{row.noteIt}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* 4. Manovre Neutrali */}
+            <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+              <h3 className="font-bold text-emerald-300">
+                4. Manovre Neutrali in Lotta
+              </h3>
+              <ul className="space-y-1.5">
+                {(Object.keys(NEUTRAL_MANEUVERS) as NeutralManeuverId[]).map(
+                  (mid) => {
+                    const m = NEUTRAL_MANEUVERS[mid];
+                    return (
+                      <li
+                        key={mid}
+                        className="border-b border-[#1c222e] pb-1 last:border-b-0 last:pb-0"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-100">
+                            {m.nameIt}
+                          </span>
+                          <span className="font-mono-num rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-200">
+                            Diff. {m.requiredSuccesses}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          {m.effectIt}
+                        </p>
+                      </li>
+                    );
+                  },
+                )}
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Blocco 4 (alpha-1.1.S): Toolkit Rapido del Master — 3 Micro-Generatori al Volo */}
+      <section
+        aria-label="Toolkit Rapido del Master: Generatori al Volo"
+        className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
+      >
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
+            <Dices className="h-4 w-4 text-amber-400" aria-hidden="true" />
+            <span>Toolkit Rapido del Master — Generatori al Volo</span>
+          </h2>
+          <p className="text-xs text-slate-400">
+            Improvvisa in 1 clic PNG con tratto narrativo, imprevisti di viaggio
+            calibrati sull&apos;ambiente e bottini bilanciati per Rango.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          {/* 1. Nome & Spunto PNG */}
+          <div className="space-y-2.5 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="quick-npc-cat"
+                className="font-bold text-slate-100"
+              >
+                1. Nome &amp; Spunto PNG
+              </label>
+              <select
+                id="quick-npc-cat"
+                value={quickNpcCat}
+                onChange={(e) =>
+                  setQuickNpcCat(e.target.value as QuickNpcCategory)
+                }
+                className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-[11px] text-slate-200"
+              >
+                <option value="any">Qualsiasi Ruolo</option>
+                <option value="trainer">Allenatore / Rivale</option>
+                <option value="leader">Capopalestra / Boss</option>
+                <option value="civilian">Civile / Esperto</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setQuickNpcResult(generateQuickNpcProfile(quickNpcCat))
+              }
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Genera Nome PNG</span>
+            </button>
+
+            {quickNpcResult && (
+              <div className="space-y-2 rounded-lg border border-[#283142] bg-[#151922] p-2.5">
+                <div>
+                  <div className="font-bold text-amber-200">
+                    {quickNpcResult.fullName}
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    {quickNpcResult.roleIt}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    {quickNpcResult.traitIt}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNpcName(quickNpcResult.fullName);
+                      setNpcTitle(quickNpcResult.roleIt);
+                      setMasterToast(
+                        `👤 Modulo PNG compilato: ${quickNpcResult.fullName} (${quickNpcResult.roleIt}).`,
+                      );
+                    }}
+                    className="rounded border border-[#303a4f] bg-[#10141c] px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-[#1c222e]"
+                  >
+                    Usa in Nuovo PNG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMasterToast(quickNpcResult.summaryIt);
+                      if (isLive)
+                        void appendRoomLog('info', quickNpcResult.summaryIt);
+                      else appendCombatLog('info', quickNpcResult.summaryIt);
+                    }}
+                    className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    Invia al Log
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Imprevisto di Viaggio */}
+          <div className="space-y-2.5 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="quick-travel-env"
+                className="font-bold text-slate-100"
+              >
+                2. Imprevisto di Viaggio
+              </label>
+              <select
+                id="quick-travel-env"
+                value={travelEnvFilter}
+                onChange={(e) =>
+                  setTravelEnvFilter(
+                    e.target.value as SceneEnvironmentId | 'any',
+                  )
+                }
+                className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-[11px] text-slate-200"
+              >
+                <option value="any">
+                  Da Scena ({SCENE_ENVIRONMENT_LABELS_IT[activeSceneClock.environment]}) / Tutti
+                </option>
+                <option value="open">Aperto / Sentiero</option>
+                <option value="cave">Caverna / Montagna</option>
+                <option value="water">Acqua / Costa</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const envToUse =
+                  travelEnvFilter === 'any'
+                    ? activeSceneClock.environment
+                    : travelEnvFilter;
+                setTravelResult(generateTravelComplication(envToUse));
+              }}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Genera Imprevisto</span>
+            </button>
+
+            {travelResult && (
+              <div className="space-y-2 rounded-lg border border-[#283142] bg-[#151922] p-2.5">
+                <div>
+                  <div className="font-bold text-sky-200">
+                    {travelResult.titleIt}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-300">
+                    {travelResult.descriptionIt}
+                  </p>
+                  <p className="mt-1 text-[11px] font-semibold text-amber-200">
+                    Prova: {travelResult.suggestedCheckIt} (Diff.{' '}
+                    {travelResult.difficulty})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMasterToast(travelResult.summaryIt);
+                    if (isLive)
+                      void appendRoomLog('info', travelResult.summaryIt);
+                    else appendCombatLog('info', travelResult.summaryIt);
+                  }}
+                  className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Invia al Log
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Bottino Rapido per Rango */}
+          <div className="space-y-2.5 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="quick-loot-rank"
+                className="font-bold text-slate-100"
+              >
+                3. Bottino Rapido per Rango
+              </label>
+              <select
+                id="quick-loot-rank"
+                value={lootRank}
+                onChange={(e) => setLootRank(e.target.value as RankId)}
+                className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-[11px] text-slate-200"
+              >
+                {RANK_ORDER.map((r) => (
+                  <option key={r} value={r}>
+                    {RANK_CONFIGS[r].nameIt}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setLootResult(generateQuickLootForRank(lootRank, data.items))
+              }
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Genera Bottino</span>
+            </button>
+
+            {lootResult && (
+              <div className="space-y-2 rounded-lg border border-[#283142] bg-[#151922] p-2.5">
+                <div className="font-bold text-emerald-200">
+                  ₽{lootResult.money.toLocaleString('it-IT')} +{' '}
+                  {lootResult.itemQty}× {lootResult.itemNameIt}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Fascia Rango: {lootResult.rankNameIt}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleExecuteGroupReward({
+                        moneyDelta: lootResult.money,
+                        itemId: lootResult.itemId,
+                        itemQty: lootResult.itemQty,
+                      })
+                    }
+                    className="rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Assegna subito al Gruppo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMasterToast(lootResult.summaryIt);
+                      if (isLive)
+                        void appendRoomLog('info', lootResult.summaryIt);
+                      else appendCombatLog('info', lootResult.summaryIt);
+                    }}
+                    className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    Solo nel Log
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Generator Form */}
@@ -901,6 +1517,523 @@ export function MasterTab({ data }: MasterTabProps) {
         )}
       </section>
 
+      {/* Blocco 3 (alpha-1.1.S): Stato Scena, Ambiente Condiviso & Riposo di Gruppo */}
+      <section
+        aria-label="Stato Scena, Ambiente Condiviso e Riposo di Gruppo"
+        className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
+              {activeSceneClock.timeOfDay === 'night' ? (
+                <Moon className="h-4 w-4 text-indigo-300" aria-hidden="true" />
+              ) : (
+                <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              )}
+              <span>Stato Scena, Ambiente &amp; Riposo di Gruppo</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Sincronizza Giorno/Notte e Ambiente (alimenta in automatico{' '}
+              <strong>Scuro Ball</strong> e <strong>Sub Ball</strong>) e applica
+              Accampamento o Centro Pokémon in 1 clic.
+            </p>
+          </div>
+          <span className="font-mono-num inline-flex items-center gap-1.5 rounded-lg border border-[#303a4f] bg-[#10141c] px-2.5 py-1 text-xs font-semibold text-slate-200">
+            <span>
+              Giorno {activeSceneClock.day} •{' '}
+              {TIME_OF_DAY_LABELS_IT[activeSceneClock.timeOfDay]} •{' '}
+              {SCENE_ENVIRONMENT_LABELS_IT[activeSceneClock.environment]} •
+              Scena #{activeSceneClock.sceneCount}
+            </span>
+          </span>
+        </div>
+
+        {sceneReminders.length > 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100"
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Promemoria Abilità di Scena / Giornaliere</span>
+              </div>
+              <ul className="space-y-0.5 text-[11px] text-amber-100/95">
+                {sceneReminders.map((rem) => (
+                  <li key={`${rem.pokemonId}-${rem.abilityId}`}>
+                    <strong>{rem.pokemonNickname}</strong>
+                    {rem.ownerName ? ` (${rem.ownerName})` : ''} —{' '}
+                    <span className="font-semibold text-amber-200">
+                      {rem.abilityNameIt}
+                    </span>
+                    : {rem.noteIt}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSceneReminders([])}
+              className="rounded border border-amber-400/35 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+            >
+              Chiudi
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {/* Orologio di Scena & Ambiente Condiviso */}
+          <div className="space-y-3 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">
+                Tempo &amp; Avanzamento Scena
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={activeSceneClock.day <= 1}
+                  onClick={() =>
+                    void handleUpdateSceneClock({
+                      ...activeSceneClock,
+                      day: Math.max(1, activeSceneClock.day - 1),
+                    })
+                  }
+                  className="font-mono-num rounded border border-[#303a4f] bg-[#151922] px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-[#1c222e] disabled:opacity-40"
+                >
+                  −1g
+                </button>
+                <span className="font-mono-num px-1.5 font-bold text-amber-200">
+                  G{activeSceneClock.day}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleAdvanceSceneAction('next-day')}
+                  className="font-mono-num rounded border border-[#303a4f] bg-[#151922] px-2 py-0.5 text-[11px] font-bold text-slate-300 hover:bg-[#1c222e]"
+                >
+                  +1g
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleAdvanceSceneAction('next-scene')}
+                className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/25"
+              >
+                Avanza Scena (+1)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdvanceSceneAction('toggle-time')}
+                className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-bold text-indigo-200 hover:bg-indigo-500/25"
+              >
+                {activeSceneClock.timeOfDay === 'day'
+                  ? 'Passa a Notte'
+                  : 'Alba (Nuovo Giorno)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdvanceSceneAction('next-day')}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+              >
+                Nuovo Giorno
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <span className="block text-[11px] font-semibold text-slate-400">
+                  Fascia Oraria (Scuro Ball)
+                </span>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['day', 'night'] as TimeOfDayId[]).map((tod) => {
+                    const active = activeSceneClock.timeOfDay === tod;
+                    return (
+                      <button
+                        key={tod}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          void handleUpdateSceneClock(
+                            { ...activeSceneClock, timeOfDay: tod },
+                            'scene',
+                            `Fascia oraria → ${TIME_OF_DAY_LABELS_IT[tod]}`,
+                          )
+                        }
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                            : 'border-[#303a4f] bg-[#151922] text-slate-300 hover:bg-[#1c222e]'
+                        }`}
+                      >
+                        {tod === 'night' ? (
+                          <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{TIME_OF_DAY_LABELS_IT[tod]}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-[11px] font-semibold text-slate-400">
+                  Ambiente (Scuro / Sub Ball)
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['open', 'cave', 'water'] as SceneEnvironmentId[]).map(
+                    (env) => {
+                      const active = activeSceneClock.environment === env;
+                      return (
+                        <button
+                          key={env}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            void handleUpdateSceneClock({
+                              ...activeSceneClock,
+                              environment: env,
+                            })
+                          }
+                          className={`rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                              : 'border-[#303a4f] bg-[#151922] text-slate-300 hover:bg-[#1c222e]'
+                          }`}
+                        >
+                          {SCENE_ENVIRONMENT_LABELS_IT[env]}
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Riposo / Centro Pokémon di Gruppo */}
+          <div className="space-y-3 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                <Heart className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Riposo / Centro Pokémon di Gruppo</span>
+              </span>
+              <span className="text-[11px] text-slate-400">
+                {isLive
+                  ? `Destinatari selezionati: ${effectiveRewardTargetIds.length}/${roomParticipants.length}`
+                  : `Squadra locale (${team.length} Pokémon)`}
+              </span>
+            </div>
+
+            {isLive && roomParticipants.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {roomParticipants.map((p) => {
+                  const checked = effectiveRewardTargetIds.includes(p.playerId);
+                  return (
+                    <button
+                      key={`rest-target-${p.playerId}`}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleRewardTarget(p.playerId)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        checked
+                          ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                          : 'border-[#303a4f] bg-[#151922] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <span>{checked ? '✓' : '○'}</span>
+                      <span>{p.trainerName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={consumeRestFood}
+                onChange={(e) => setConsumeRestFood(e.target.checked)}
+                className="h-4 w-4 rounded accent-emerald-400"
+              />
+              <span>
+                Consuma razioni <strong>Cibo Pokémon</strong> in Accampamento
+                (+1 Felicità, −2 Danni Letali)
+              </span>
+            </label>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExecuteGroupRest('camp')}
+                className="flex-1 rounded-lg border border-amber-500/45 bg-amber-500/20 px-3 py-2 text-xs font-bold text-amber-100 hover:bg-amber-500/30"
+              >
+                ⛺ Accampamento di Gruppo
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExecuteGroupRest('pokecenter')}
+                className="flex-1 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                🏥 Centro Pokémon (Cura Totale)
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Blocco 2 (alpha-1.1.S): Ricompense / Spese di Gruppo (Live & Locale) */}
+      <section
+        aria-label="Ricompense e Spese di Gruppo"
+        className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-slate-100">
+              <Gift className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <span>Ricompense / Spese di Gruppo</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Assegna o scala Pokédollari (₽), +PA alla squadra attiva e quantità
+              N di oggetti in un clic{isLive ? ' ai giocatori selezionati' : ' in sessione locale'}.
+            </p>
+          </div>
+          {!isLive && (
+            <span className="font-mono-num inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-200">
+              <Coins className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {localTrainer.name}: ₽{localTrainer.money.toLocaleString('it-IT')} •{' '}
+                {team.length} Pokémon
+              </span>
+            </span>
+          )}
+        </div>
+
+        {masterToast && (
+          <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+            {masterToast}
+          </div>
+        )}
+
+        {isLive && roomParticipants.length > 0 && (
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-300">
+                Destinatari ({effectiveRewardTargetIds.length}/
+                {roomParticipants.length}):
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedRewardPlayerIds(
+                      roomParticipants
+                        .filter((p) => p.role === 'player')
+                        .map((p) => p.playerId),
+                    )
+                  }
+                  className="rounded border border-[#303a4f] bg-[#151922] px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:bg-[#1c222e]"
+                >
+                  Solo Giocatori
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedRewardPlayerIds(
+                      roomParticipants.map((p) => p.playerId),
+                    )
+                  }
+                  className="rounded border border-[#303a4f] bg-[#151922] px-2 py-0.5 text-[11px] font-semibold text-slate-200 hover:bg-[#1c222e]"
+                >
+                  Tutta la Stanza
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {roomParticipants.map((p) => {
+                const checked = effectiveRewardTargetIds.includes(p.playerId);
+                const pMoney = p.money ?? DEFAULT_ROOM_PLAYER_MONEY;
+                return (
+                  <button
+                    key={p.playerId}
+                    type="button"
+                    aria-pressed={checked}
+                    onClick={() => toggleRewardTarget(p.playerId)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      checked
+                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                        : 'border-[#303a4f] bg-[#151922] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{checked ? '✓' : '○'}</span>
+                    <span>{p.trainerName}</span>
+                    <span className="font-mono-num text-[11px] opacity-80">
+                      (₽{pMoney.toLocaleString('it-IT')})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          {/* Pokédollari (+ premio / - spesa) */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex items-center justify-between font-semibold text-slate-200">
+              <span>Pokédollari (+Premio / −Spesa)</span>
+              <div className="flex gap-1">
+                {[1000, 500, -200, -500].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setGroupMoneyDelta(preset)}
+                    className="font-mono-num rounded border border-[#303a4f] bg-[#151922] px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-[#1c222e]"
+                  >
+                    {preset > 0 ? `+${preset}` : preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="number"
+                step={50}
+                value={groupMoneyDelta}
+                onChange={(e) =>
+                  setGroupMoneyDelta(Math.trunc(Number(e.target.value) || 0))
+                }
+                aria-label="Importo Pokédollari premio o spesa"
+                className="font-mono-num min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={groupMoneyDelta === 0}
+                onClick={() =>
+                  void handleExecuteGroupReward({ moneyDelta: groupMoneyDelta })
+                }
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-40 ${
+                  groupMoneyDelta < 0
+                    ? 'bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                }`}
+              >
+                {groupMoneyDelta < 0 ? 'Addebita ₽' : 'Assegna ₽'}
+              </button>
+            </div>
+          </div>
+
+          {/* +PA Squadra Attiva */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <div className="flex items-center justify-between font-semibold text-slate-200">
+              <span>Punti Allenamento (+PA Squadra)</span>
+              <div className="flex gap-1">
+                {[1, 2, 3].map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    onClick={() => setGroupTpDelta(tp)}
+                    className="font-mono-num rounded border border-[#303a4f] bg-[#151922] px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-[#1c222e]"
+                  >
+                    +{tp} PA
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={groupTpDelta}
+                onChange={(e) =>
+                  setGroupTpDelta(
+                    Math.max(1, Math.min(30, Math.trunc(Number(e.target.value) || 1))),
+                  )
+                }
+                aria-label="Punti Allenamento da assegnare alla squadra"
+                className="font-mono-num w-20 rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExecuteGroupReward({ tpDelta: groupTpDelta })
+                }
+                className="flex-1 rounded-lg bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-sky-200 hover:bg-sky-500/30"
+              >
+                +{groupTpDelta} PA Squadra
+              </button>
+              <button
+                type="button"
+                title="Assegna sia i Pokédollari che i PA impostati in un solo clic"
+                onClick={() =>
+                  void handleExecuteGroupReward({
+                    moneyDelta: groupMoneyDelta,
+                    tpDelta: groupTpDelta,
+                  })
+                }
+                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+              >
+                ₽ + PA
+              </button>
+            </div>
+          </div>
+
+          {/* Quantità N Oggetto */}
+          <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3 text-xs">
+            <label
+              htmlFor="master-reward-item"
+              className="block font-semibold text-slate-200"
+            >
+              Oggetto dallo Zaino / Catalogo (N×)
+            </label>
+            <div className="flex gap-1.5">
+              <select
+                id="master-reward-item"
+                value={rewardItemId}
+                onChange={(e) => setRewardItemId(e.target.value)}
+                className="min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1.5 text-xs text-slate-100"
+              >
+                {data.items.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.nameIt}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                value={rewardItemQty}
+                onChange={(e) =>
+                  setRewardItemQty(
+                    Math.max(1, Math.min(99, Math.trunc(Number(e.target.value) || 1))),
+                  )
+                }
+                aria-label="Quantità oggetto da assegnare"
+                className="font-mono-num w-14 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1.5 text-xs text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExecuteGroupReward({
+                    itemId: rewardItemId,
+                    itemQty: rewardItemQty,
+                  })
+                }
+                className="rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+              >
+                +{rewardItemQty}×
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Live Room Participants Overview & Controls for Master */}
       {isLive && roomDoc && (
         <section
@@ -937,34 +2070,6 @@ export function MasterTab({ data }: MasterTabProps) {
             </button>
           </div>
 
-          {masterToast && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-              {masterToast}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#283142] bg-[#10141c] px-3 py-2 text-xs">
-            <Gift className="h-4 w-4 text-amber-400" aria-hidden="true" />
-            <label
-              htmlFor="master-reward-item"
-              className="font-semibold text-slate-300"
-            >
-              Oggetto da assegnare:
-            </label>
-            <select
-              id="master-reward-item"
-              value={rewardItemId}
-              onChange={(e) => setRewardItemId(e.target.value)}
-              className="rounded-lg border border-[#303a4f] bg-[#151922] px-2.5 py-1 text-xs text-slate-100"
-            >
-              {data.items.map((it) => (
-                <option key={it.id} value={it.id}>
-                  {it.nameIt}
-                </option>
-              ))}
-            </select>
-          </div>
-
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {roomParticipants.map((p) => (
               <div
@@ -972,7 +2077,7 @@ export function MasterTab({ data }: MasterTabProps) {
                 className="space-y-2.5 rounded-xl border border-[#283142] bg-[#10141c] p-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-slate-100">
                       {p.trainerName}
                     </span>
@@ -986,6 +2091,9 @@ export function MasterTab({ data }: MasterTabProps) {
                       {p.role === 'master' ? 'Master' : 'Giocatore'}
                     </span>
                     <RankBadge rank={p.trainerRank} />
+                    <span className="font-mono-num rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-amber-200">
+                      ₽{(p.money ?? DEFAULT_ROOM_PLAYER_MONEY).toLocaleString('it-IT')}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
@@ -1007,17 +2115,17 @@ export function MasterTab({ data }: MasterTabProps) {
                       onClick={() => {
                         void grantRoomPlayerReward(p.playerId, {
                           itemId: rewardItemId,
-                          itemQty: 1,
+                          itemQty: rewardItemQty,
                         });
                         setMasterToast(
-                          `+1 ${
+                          `+${rewardItemQty}× ${
                             data.itemsMap[rewardItemId]?.nameIt ?? rewardItemId
                           } assegnato a ${p.trainerName}.`,
                         );
                       }}
                       className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25"
                     >
-                      +Oggetto
+                      +{rewardItemQty}× Oggetto
                     </button>
                   </div>
                 </div>
@@ -1445,12 +2553,12 @@ export function MasterTab({ data }: MasterTabProps) {
         )}
       </section>
 
-      {/* Scambio Oggetti & Pokémon nella Stanza Live */}
+      {/* Scambio Pokédollari, Oggetti & Pokémon nella Stanza Live */}
       {isLive && roomDoc && Object.keys(roomDoc.players ?? {}).length >= 2 && (
         <section className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-4">
           <h2 className="font-display flex items-center gap-2 text-sm font-bold text-slate-100">
             <RefreshCw className="h-4 w-4 text-sky-400" aria-hidden="true" />
-            Scambio Oggetti &amp; Pokémon nella Stanza Live (con Evoluzione da Scambio)
+            Trasferimenti Rapidi (₽ &amp; Oggetti) e Scambio Pokémon nella Stanza Live
           </h2>
 
           {(() => {
@@ -1466,84 +2574,160 @@ export function MasterTab({ data }: MasterTabProps) {
               pA.team.find((x) => x.instanceId === tradePkmnAId) ?? pA.team[0];
             const pkmnB =
               pB.team.find((x) => x.instanceId === tradePkmnBId) ?? pB.team[0];
+            const pAMoney = pA.money ?? DEFAULT_ROOM_PLAYER_MONEY;
+            const pBMoney = pB.money ?? DEFAULT_ROOM_PLAYER_MONEY;
 
             return (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {/* Scambio Oggetti */}
-                <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Trasferisci Oggetto tra Giocatori
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <select
-                      aria-label="Da Giocatore"
-                      value={pA.playerId}
-                      onChange={(e) => setTradeFromId(e.target.value)}
-                      className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
-                    >
-                      {players.map((p) => (
-                        <option key={p.playerId} value={p.playerId}>
-                          Da: {p.trainerName}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="A Giocatore"
-                      value={pB.playerId}
-                      onChange={(e) => setTradeToId(e.target.value)}
-                      className="rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
-                    >
-                      {players.map((p) => (
-                        <option key={p.playerId} value={p.playerId}>
-                          A: {p.trainerName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex gap-1.5">
-                    <select
-                      aria-label="Oggetto da scambiare"
-                      value={tradeItemId}
-                      onChange={(e) => setTradeItemId(e.target.value)}
-                      className="flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
-                    >
-                      {data.items.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          {it.nameIt} (disp.: {pA.inventory?.[it.id] ?? 0})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await tradeRoomItem(
-                          pA.playerId,
-                          pB.playerId,
-                          tradeItemId,
-                          1,
-                        );
-                        if (res.ok) {
-                          const itemName =
-                            data.itemsMap[tradeItemId]?.nameIt ?? tradeItemId;
-                          const msg = `🎒 Scambio: ${pA.trainerName} passa 1× ${itemName} a ${pB.trainerName}.`;
-                          setMasterToast(msg);
-                          void appendRoomLog('info', msg);
-                        } else {
-                          setMasterToast(res.errorIt ?? 'Scambio fallito.');
-                        }
-                      }}
-                      className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
-                    >
-                      Trasferisci
-                    </button>
-                  </div>
+              <div className="space-y-3">
+                {/* Selettore condiviso Da -> A */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    aria-label="Da Giocatore"
+                    value={pA.playerId}
+                    onChange={(e) => setTradeFromId(e.target.value)}
+                    className="rounded-lg border border-[#303a4f] bg-[#10141c] px-2.5 py-1.5 text-xs text-slate-100"
+                  >
+                    {players.map((p) => (
+                      <option key={p.playerId} value={p.playerId}>
+                        Da: {p.trainerName} (₽
+                        {(p.money ?? DEFAULT_ROOM_PLAYER_MONEY).toLocaleString(
+                          'it-IT',
+                        )}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="A Giocatore"
+                    value={pB.playerId}
+                    onChange={(e) => setTradeToId(e.target.value)}
+                    className="rounded-lg border border-[#303a4f] bg-[#10141c] px-2.5 py-1.5 text-xs text-slate-100"
+                  >
+                    {players.map((p) => (
+                      <option key={p.playerId} value={p.playerId}>
+                        A: {p.trainerName} (₽
+                        {(p.money ?? DEFAULT_ROOM_PLAYER_MONEY).toLocaleString(
+                          'it-IT',
+                        )}
+                        )
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                {/* Scambio Pokémon */}
-                <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Scambia Pokémon (con check Evoluzione da Scambio)
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {/* Trasferisci Pokédollari */}
+                  <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>Trasferisci ₽</span>
+                      <span className="font-mono-num text-amber-300">
+                        ₽{pAMoney} → ₽{pBMoney}
+                      </span>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        step={50}
+                        value={tradeMoneyAmount}
+                        onChange={(e) =>
+                          setTradeMoneyAmount(
+                            Math.max(1, Math.trunc(Number(e.target.value) || 1)),
+                          )
+                        }
+                        aria-label="Importo Pokédollari da trasferire"
+                        className="font-mono-num min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await tradeRoomMoney(
+                            pA.playerId,
+                            pB.playerId,
+                            tradeMoneyAmount,
+                          );
+                          if (res.ok) {
+                            const msg = `💸 Trasferimento: ${pA.trainerName} invia ₽${tradeMoneyAmount.toLocaleString('it-IT')} a ${pB.trainerName}.`;
+                            setMasterToast(msg);
+                            void appendRoomLog('info', msg);
+                          } else {
+                            setMasterToast(
+                              res.errorIt ?? 'Trasferimento Pokédollari fallito.',
+                            );
+                          }
+                        }}
+                        className="rounded-lg bg-amber-500/20 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-500/30"
+                      >
+                        Invia ₽
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Trasferisci Oggetti con quantità */}
+                  <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Trasferisci Oggetti (qty)
+                    </div>
+                    <div className="flex gap-1.5">
+                      <select
+                        aria-label="Oggetto da scambiare"
+                        value={tradeItemId}
+                        onChange={(e) => setTradeItemId(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                      >
+                        {data.items.map((it) => (
+                          <option key={it.id} value={it.id}>
+                            {it.nameIt} (disp.: {pA.inventory?.[it.id] ?? 0})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={tradeItemQty}
+                        onChange={(e) =>
+                          setTradeItemQty(
+                            Math.max(
+                              1,
+                              Math.min(99, Math.trunc(Number(e.target.value) || 1)),
+                            ),
+                          )
+                        }
+                        aria-label="Quantità oggetto da trasferire"
+                        className="font-mono-num w-14 rounded-lg border border-[#303a4f] bg-[#151922] px-2 py-1 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await tradeRoomItem(
+                            pA.playerId,
+                            pB.playerId,
+                            tradeItemId,
+                            tradeItemQty,
+                          );
+                          if (res.ok) {
+                            const itemName =
+                              data.itemsMap[tradeItemId]?.nameIt ?? tradeItemId;
+                            const msg = `🎒 Scambio: ${pA.trainerName} passa ${tradeItemQty}× ${itemName} a ${pB.trainerName}.`;
+                            setMasterToast(msg);
+                            void appendRoomLog('info', msg);
+                          } else {
+                            setMasterToast(res.errorIt ?? 'Scambio fallito.');
+                          }
+                        }}
+                        className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+                      >
+                        ×{tradeItemQty}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Scambio Pokémon */}
+                  <div className="space-y-2 rounded-xl border border-[#283142] bg-[#10141c] p-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Scambia Pokémon (con check Evoluzione da Scambio)
+                    </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <select
                       aria-label="Pokémon Giocatore A"
@@ -1598,6 +2782,7 @@ export function MasterTab({ data }: MasterTabProps) {
                   >
                     Esegui Scambio Pokémon
                   </button>
+                  </div>
                 </div>
               </div>
             );

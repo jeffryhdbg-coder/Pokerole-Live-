@@ -194,3 +194,17 @@ export interface BattlefieldState {
   extraDefenderIds?: string[];
 }
 
+export type TimeOfDayId = 'day' | 'night';
+
+export type SceneEnvironmentId = 'open' | 'cave' | 'water';
+
+export interface SceneClock {
+  day: number;
+  timeOfDay: TimeOfDayId;
+  environment: SceneEnvironmentId;
+  sceneCount: number;
+}
+
+export type GroupRestMode = 'camp' | 'pokecenter';
+
+

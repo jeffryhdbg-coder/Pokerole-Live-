@@ -8,14 +8,24 @@ import {
   Crown,
   Dices,
   Download,
+  Moon,
   Radio,
   RotateCcw,
   Shield,
+  Sparkles,
+  Sun,
   Swords,
   Upload,
   User,
   Users,
+  X,
 } from 'lucide-react';
+import {
+  SCENE_ENVIRONMENT_LABELS_IT,
+  TIME_OF_DAY_LABELS_IT,
+  getNarrativeAbilityReminders,
+  normalizeSceneClock,
+} from '../engine';
 import type { GameData } from '../hooks/useGameData';
 import { useGameStore, type AppTab } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
@@ -40,7 +50,9 @@ export function Navbar({ data }: { data: GameData | null }) {
   const visibleTabs = uiRole === 'player' ? TABS.filter((t) => t.id !== 'master') : TABS;
   const defenseMode = useGameStore((s) => s.defenseMode);
   const setDefenseMode = useGameStore((s) => s.setDefenseMode);
+  const localSceneClock = useGameStore((s) => s.sceneClock);
   const trainer = useGameStore((s) => s.trainer);
+  const team = useGameStore((s) => s.team);
   const exportStateJson = useGameStore((s) => s.exportStateJson);
   const importStateJson = useGameStore((s) => s.importStateJson);
 
@@ -55,6 +67,10 @@ export function Navbar({ data }: { data: GameData | null }) {
   );
   const effectiveDefenseMode =
     isRoomLive && roomDoc ? roomDoc.defenseMode : defenseMode;
+  const effectiveSceneClock =
+    isRoomLive && roomDoc
+      ? normalizeSceneClock(roomDoc.sceneClock)
+      : normalizeSceneClock(localSceneClock);
   const participantCount = roomDoc
     ? Object.keys(roomDoc.players ?? {}).length
     : 0;
@@ -66,10 +82,29 @@ export function Navbar({ data }: { data: GameData | null }) {
   const [shopOpen, setShopOpen] = useState(false);
   const [navCopied, setNavCopied] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
+  const [dismissedSceneTag, setDismissedSceneTag] = useState<string>('');
   const [toast, setToast] = useState<{
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const currentSceneTag = `${effectiveSceneClock.day}-${effectiveSceneClock.sceneCount}`;
+  const activeNarrativeReminders =
+    effectiveSceneClock.sceneCount > 1 && dismissedSceneTag !== currentSceneTag
+      ? getNarrativeAbilityReminders(
+          uiRole === 'master' && isRoomLive && roomDoc
+            ? Object.values(roomDoc.players ?? {}).flatMap((p) =>
+                (p.team ?? []).map((pokemon) => ({
+                  ownerName: p.trainerName,
+                  pokemon,
+                })),
+              )
+            : team.map((pokemon) => ({ pokemon })),
+          effectiveSceneClock.timeOfDay === 'day' && effectiveSceneClock.day > 1
+            ? 'day'
+            : 'scene',
+        )
+      : [];
 
   const showToast = (kind: 'success' | 'error', text: string) => {
     setToast({ kind, text });
@@ -194,7 +229,7 @@ export function Navbar({ data }: { data: GameData | null }) {
               Pokérole 3.0
             </span>
             <span className="block text-[11px] text-slate-400">
-              Companion GdR • alpha-1.0.S
+              Companion GdR • alpha-1.1.S
             </span>
           </div>
         </div>
@@ -255,6 +290,26 @@ export function Navbar({ data }: { data: GameData | null }) {
         )}
 
         <div className="order-2 flex flex-wrap items-center gap-2 md:order-3">
+          <div
+            title={`Giorno ${effectiveSceneClock.day} • ${TIME_OF_DAY_LABELS_IT[effectiveSceneClock.timeOfDay]} • Ambiente: ${SCENE_ENVIRONMENT_LABELS_IT[effectiveSceneClock.environment]} (Scena ${effectiveSceneClock.sceneCount})`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#283142] bg-[#10141c] px-2.5 py-1.5 text-xs font-medium text-slate-200"
+          >
+            {effectiveSceneClock.timeOfDay === 'night' ? (
+              <Moon className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
+            ) : (
+              <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            )}
+            <span className="font-mono-num font-bold text-amber-200">
+              G{effectiveSceneClock.day}
+            </span>
+            <span className="text-slate-400">•</span>
+            <span>{TIME_OF_DAY_LABELS_IT[effectiveSceneClock.timeOfDay]}</span>
+            <span className="hidden text-slate-400 sm:inline">•</span>
+            <span className="hidden text-sky-200 sm:inline">
+              {SCENE_ENVIRONMENT_LABELS_IT[effectiveSceneClock.environment]}
+            </span>
+          </div>
+
           <div className="hidden items-center gap-1.5 rounded-lg border border-[#283142] bg-[#10141c] px-2.5 py-1.5 lg:flex">
             <Shield className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <label
@@ -405,6 +460,38 @@ export function Navbar({ data }: { data: GameData | null }) {
       </div>
 
       <div aria-live="polite" className="mx-auto max-w-7xl px-4">
+        {activeNarrativeReminders.length > 0 && (
+          <div
+            role="status"
+            className="mb-3 flex items-start justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Sparkles
+                className="h-4 w-4 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <span className="font-bold text-amber-200">
+                Promemoria Scena / Giorno {effectiveSceneClock.day}:
+              </span>
+              <span>
+                {activeNarrativeReminders
+                  .map(
+                    (r) =>
+                      `${r.pokemonNickname}${r.ownerName ? ` (${r.ownerName})` : ''} [${r.abilityNameIt}: ${r.noteIt}]`,
+                  )
+                  .join(' • ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedSceneTag(currentSceneTag)}
+              aria-label="Chiudi promemoria abilità"
+              className="shrink-0 rounded p-0.5 text-amber-200/80 hover:bg-amber-500/20 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {toast && (
           <div
             role="status"

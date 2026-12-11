@@ -594,3 +594,124 @@ export function rollPokemonSkillCheck(
     summaryText,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Blocco 4 (alpha-1.1.S): Tiro Contrapposto (Sfidante A vs Sfidante B)
+// ---------------------------------------------------------------------------
+
+export interface OpposedContenderRoll {
+  name: string;
+  labelIt: string;
+  dicePool: number;
+  diceRoll: DiceRollResult;
+  bonusSuccesses: number;
+  penaltySuccesses: number;
+  netSuccesses: number;
+}
+
+export interface OpposedSkillCheckResult {
+  contenderA: OpposedContenderRoll;
+  contenderB: OpposedContenderRoll;
+  winner: 'A' | 'B' | 'tie';
+  winnerName: string | null;
+  netMargin: number;
+  contextLabel?: string;
+  summaryText: string;
+}
+
+function buildOpposedSummary(
+  contenderA: OpposedContenderRoll,
+  contenderB: OpposedContenderRoll,
+  contextLabel?: string,
+): OpposedSkillCheckResult {
+  const diff = contenderA.netSuccesses - contenderB.netSuccesses;
+  const winner: 'A' | 'B' | 'tie' = diff > 0 ? 'A' : diff < 0 ? 'B' : 'tie';
+  const winnerName =
+    winner === 'A'
+      ? contenderA.name
+      : winner === 'B'
+        ? contenderB.name
+        : null;
+  const netMargin = Math.abs(diff);
+  const prefix = contextLabel?.trim() ? `[${contextLabel.trim()}] ` : '';
+  const descA = `${contenderA.name} (${contenderA.dicePool} d6 → ${contenderA.netSuccesses} succ.)`;
+  const descB = `${contenderB.name} (${contenderB.dicePool} d6 → ${contenderB.netSuccesses} succ.)`;
+  const outcomeIt =
+    winner === 'tie'
+      ? `Pareggio (${contenderA.netSuccesses} a ${contenderB.netSuccesses}, margine 0)`
+      : `Vince ${winnerName} (+${netMargin} ${netMargin === 1 ? 'successo netto' : 'successi netti'})!`;
+
+  return {
+    contenderA,
+    contenderB,
+    winner,
+    winnerName,
+    netMargin,
+    ...(contextLabel?.trim() ? { contextLabel: contextLabel.trim() } : {}),
+    summaryText: `⚔️ ${prefix}Tiro Contrapposto: ${descA} vs ${descB} → ${outcomeIt}`,
+  };
+}
+
+export function compareSkillCheckResults(
+  sideA: SkillCheckResult,
+  sideB: SkillCheckResult,
+  contextLabel?: string,
+): OpposedSkillCheckResult {
+  const toContender = (r: SkillCheckResult): OpposedContenderRoll => ({
+    name: r.actorName,
+    labelIt:
+      r.skillLabel !== 'Nessuna'
+        ? `${r.attributeLabel} + ${r.skillLabel}`
+        : r.attributeLabel,
+    dicePool: r.dicePool,
+    diceRoll: r.diceRoll,
+    bonusSuccesses: r.bonusWillSuccess,
+    penaltySuccesses: r.painPenalty + r.confusionPenalty,
+    netSuccesses: r.netSuccesses,
+  });
+
+  return buildOpposedSummary(
+    toContender(sideA),
+    toContender(sideB),
+    contextLabel,
+  );
+}
+
+export interface OpposedContenderInput {
+  name: string;
+  labelIt?: string;
+  dicePool: number;
+  bonusSuccesses?: number;
+  penaltySuccesses?: number;
+}
+
+export function resolveOpposedSkillCheck(
+  input: {
+    sideA: OpposedContenderInput;
+    sideB: OpposedContenderInput;
+    contextLabel?: string;
+  },
+  rng: () => number = Math.random,
+): OpposedSkillCheckResult {
+  const rollSide = (side: OpposedContenderInput): OpposedContenderRoll => {
+    const safePool = Math.max(0, Math.min(30, Math.floor(side.dicePool)));
+    const bonus = Math.max(0, Math.floor(side.bonusSuccesses ?? 0));
+    const penalty = Math.max(0, Math.floor(side.penaltySuccesses ?? 0));
+    const diceRoll = rollDicePool(safePool, rng);
+    const netSuccesses = Math.max(0, diceRoll.successes + bonus - penalty);
+    return {
+      name: side.name.trim() || 'Sfidante',
+      labelIt: side.labelIt?.trim() || `${safePool} d6`,
+      dicePool: safePool,
+      diceRoll,
+      bonusSuccesses: bonus,
+      penaltySuccesses: penalty,
+      netSuccesses,
+    };
+  };
+
+  const contenderA = rollSide(input.sideA);
+  const contenderB = rollSide(input.sideB);
+  return buildOpposedSummary(contenderA, contenderB, input.contextLabel);
+}
+

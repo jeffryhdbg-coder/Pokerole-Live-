@@ -121,4 +121,5 @@ export interface AppSavePayload {
   box?: PokemonInstance[];
   wildRoster: PokemonInstance[];
   npcRoster?: NpcTrainer[];
+  sceneClock?: import('./rules').SceneClock;
 }

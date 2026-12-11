@@ -207,6 +207,44 @@ export function executeItemTrade(
   };
 }
 
+export function executeMoneyTransfer(
+  fromTrainer: Trainer,
+  toTrainer: Trainer,
+  amount: number,
+): {
+  ok: boolean;
+  errorIt?: string;
+  amount: number;
+  updatedFrom: Trainer;
+  updatedTo: Trainer;
+} {
+  const safeAmount = Math.floor(amount);
+  if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+    return {
+      ok: false,
+      errorIt: 'Inserisci un importo valido maggiore di ₽0.',
+      amount: 0,
+      updatedFrom: fromTrainer,
+      updatedTo: toTrainer,
+    };
+  }
+  if (fromTrainer.money < safeAmount) {
+    return {
+      ok: false,
+      errorIt: `Pokédollari insufficienti (disponibili: ₽${fromTrainer.money}).`,
+      amount: 0,
+      updatedFrom: fromTrainer,
+      updatedTo: toTrainer,
+    };
+  }
+  return {
+    ok: true,
+    amount: safeAmount,
+    updatedFrom: { ...fromTrainer, money: fromTrainer.money - safeAmount },
+    updatedTo: { ...toTrainer, money: toTrainer.money + safeAmount },
+  };
+}
+
 export interface PokemonTradeResult {
   ok: boolean;
   errorIt?: string;
@@ -270,3 +308,470 @@ export function executePokemonSwap(
     tradeEvolutionTriggers,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Blocco 4 (alpha-1.1.S): Cheat-Sheet Rapido & 3 Micro-Generatori del Master
+// ---------------------------------------------------------------------------
+
+export interface CheatSheetRow {
+  labelIt: string;
+  valueIt: string;
+  noteIt: string;
+}
+
+export const MASTER_CHEAT_SHEET: {
+  difficulties: CheatSheetRow[];
+  painPenalties: CheatSheetRow[];
+  statusEffects: CheatSheetRow[];
+} = {
+  difficulties: [
+    {
+      labelIt: 'Facile',
+      valueIt: '1 successo',
+      noteIt: 'Azione semplice sotto pressione o con poco tempo.',
+    },
+    {
+      labelIt: 'Normale',
+      valueIt: '2 successi',
+      noteIt: 'Prova standard per personaggi addestrati.',
+    },
+    {
+      labelIt: 'Impegnativa',
+      valueIt: '3 successi',
+      noteIt: 'Ostacolo serio o condizioni sfavorevoli.',
+    },
+    {
+      labelIt: 'Difficile',
+      valueIt: '4 successi',
+      noteIt: 'Impresa rischiosa; richiede alta specializzazione.',
+    },
+    {
+      labelIt: 'Estrema / Eroica',
+      valueIt: '5+ successi',
+      noteIt: 'Critico con +3 successi oltre la soglia richiesta.',
+    },
+  ],
+  painPenalties: [
+    {
+      labelIt: 'Oltre 50% PS',
+      valueIt: '0 penalità',
+      noteIt: 'Nessun malus ai tiri.',
+    },
+    {
+      labelIt: 'Metà PS (≤ 50%)',
+      valueIt: '−1 successo',
+      noteIt: 'Ignorabile per 1 scena spendendo 1 PV.',
+    },
+    {
+      labelIt: 'Ultimo PS (≤ 1 PS)',
+      valueIt: '−2 successi',
+      noteIt: 'Ignorabile per 1 scena spendendo 1 PV.',
+    },
+    {
+      labelIt: '0 PS (K.O.)',
+      valueIt: 'Fuori combattimento',
+      noteIt: 'Colpi extra o condizioni gravi infliggono Danni Letali.',
+    },
+  ],
+  statusEffects: [
+    {
+      labelIt: 'Bruciatura 1 / 2 / 3',
+      valueIt: '1 / 2 Let. / 3 Let.',
+      noteIt: 'Danni a fine Round (liv. 2 e 3 sono Danni Letali).',
+    },
+    {
+      labelIt: 'Paralisi',
+      valueIt: '−2 Destrezza',
+      noteIt: 'Riduce Iniziativa/Schivata e ostacola i movimenti.',
+    },
+    {
+      labelIt: 'Veleno / Tossina',
+      valueIt: '1 danno / 2 Let.',
+      noteIt: 'Danni a fine Round; Iperavvelenamento infligge Letali.',
+    },
+    {
+      labelIt: 'Sonno / Gelo',
+      valueIt: 'Azioni bloccate',
+      noteIt: 'Tiro recupero a fine Round; Fuoco scioglie il Gelo.',
+    },
+    {
+      labelIt: 'Confusione',
+      valueIt: '−1 / −2 / −3 succ.',
+      noteIt: 'Scala col Rango; se l’azione fallisce subisce 1 danno.',
+    },
+  ],
+};
+
+export type QuickNpcCategory = 'any' | 'trainer' | 'leader' | 'civilian';
+
+export interface QuickNpcProfile {
+  category: QuickNpcCategory;
+  fullName: string;
+  roleIt: string;
+  traitIt: string;
+  summaryIt: string;
+}
+
+const NPC_FIRST_NAMES = [
+  'Aldo',
+  'Bianca',
+  'Camilla',
+  'Dario',
+  'Elena',
+  'Fabio',
+  'Giada',
+  'Hugo',
+  'Iris',
+  'Leo',
+  'Maya',
+  'Niko',
+  'Olivia',
+  'Pietro',
+  'Rocco',
+  'Sara',
+  'Tazio',
+  'Vera',
+  'Zeno',
+  'Lidia',
+];
+
+const NPC_SURNAMES = [
+  'Selva',
+  'Roccia',
+  'Marini',
+  'Fiamma',
+  'Venti',
+  'Bruma',
+  'Costa',
+  'Ferri',
+  'Luce',
+  'Ombra',
+  'Riva',
+  'Sassi',
+  'Tuono',
+  'Valle',
+  'Zaffiro',
+  'Spina',
+];
+
+const NPC_ROLES_BY_CATEGORY: Record<
+  Exclude<QuickNpcCategory, 'any'>,
+  string[]
+> = {
+  trainer: [
+    'Allenatore Rivale',
+    'Avventuriero di Percorso',
+    'Cacciatore di Coleotteri',
+    'Ranger Esploratore',
+    'Specialista Lotta',
+    'Coordinatore Itinerante',
+  ],
+  leader: [
+    'Capopalestra Locale',
+    'Supervisore della Lega',
+    'Ufficiale Team Rivale',
+    'Custode del Santuario',
+    'Maestro di Dojo',
+  ],
+  civilian: [
+    'Ricercatore sul Campo',
+    'Mercante Girovago',
+    'Allevatore di Bacche',
+    'Artigiano di Poké Ball',
+    'Guida Alpina / Marina',
+    'Giornalista Pokémon',
+  ],
+};
+
+const NPC_TRAITS = [
+  'Annota tutto su un taccuino logoro.',
+  'Offre sempre tè di Bacche prima di parlare d’affari.',
+  'Viaggia con un Pokémon fuori dalla Ball sulla spalla.',
+  'Parla a bassa voce ma osserva ogni dettaglio.',
+  'Sfida chiunque abbia almeno una Medaglia.',
+  'Conosce una scorciatoia locale ma chiede un piccolo favore.',
+  'Ha appena perso una mappa o uno strumento importante.',
+  'È superstizioso sul meteo e sui Pokémon Spettro.',
+];
+
+function pickFrom<T>(items: readonly T[], rng: () => number): T {
+  const idx = Math.min(
+    items.length - 1,
+    Math.max(0, Math.floor(rng() * items.length)),
+  );
+  return items[idx];
+}
+
+export function generateQuickNpcProfile(
+  category: QuickNpcCategory = 'any',
+  rng: () => number = Math.random,
+): QuickNpcProfile {
+  const effectiveCat: Exclude<QuickNpcCategory, 'any'> =
+    category === 'any'
+      ? pickFrom(['trainer', 'leader', 'civilian'] as const, rng)
+      : category;
+  const first = pickFrom(NPC_FIRST_NAMES, rng);
+  const last = pickFrom(NPC_SURNAMES, rng);
+  const fullName = `${first} ${last}`;
+  const roleIt = pickFrom(NPC_ROLES_BY_CATEGORY[effectiveCat], rng);
+  const traitIt = pickFrom(NPC_TRAITS, rng);
+
+  return {
+    category: effectiveCat,
+    fullName,
+    roleIt,
+    traitIt,
+    summaryIt: `👤 PNG: ${fullName} (${roleIt}) — ${traitIt}`,
+  };
+}
+
+export interface TravelComplication {
+  id: string;
+  environment: 'open' | 'cave' | 'water' | 'any';
+  titleIt: string;
+  descriptionIt: string;
+  suggestedCheckIt: string;
+  difficulty: number;
+  summaryIt: string;
+}
+
+const TRAVEL_COMPLICATIONS_POOL: Array<Omit<TravelComplication, 'summaryIt'>> = [
+  {
+    id: 'collapsed-bridge',
+    environment: 'open',
+    titleIt: 'Ponte Sospeso Danneggiato',
+    descriptionIt:
+      'Le assi del ponte sul torrente hanno ceduto: serve ripararlo o trovare un guado sicuro.',
+    suggestedCheckIt: 'Percezione + Artigianato o Atletica',
+    difficulty: 2,
+  },
+  {
+    id: 'sudden-storm',
+    environment: 'open',
+    titleIt: 'Acquazzone Improvviso',
+    descriptionIt:
+      'Un fronte temporalesco riduce la visibilità e bagna le provviste se il gruppo non trova riparo.',
+    suggestedCheckIt: 'Percezione + Natura',
+    difficulty: 2,
+  },
+  {
+    id: 'territorial-swarm',
+    environment: 'open',
+    titleIt: 'Territorio di uno Sciame',
+    descriptionIt:
+      'Alberi segnati e ronzii avvertono che un gruppo di Pokémon selvatici difende il sentiero.',
+    suggestedCheckIt: 'Destrezza + Furtività o Grazia + Empatia',
+    difficulty: 2,
+  },
+  {
+    id: 'stranded-merchant',
+    environment: 'any',
+    titleIt: 'Carretto Impantanato',
+    descriptionIt:
+      'Un mercante itinerante ha una ruota bloccata e promette uno sconto o rifornimenti a chi lo aiuta.',
+    suggestedCheckIt: 'Forza + Atletica (anche con aiuto Pokémon)',
+    difficulty: 2,
+  },
+  {
+    id: 'lost-pokemon-tracks',
+    environment: 'any',
+    titleIt: 'Tracce Fresche Insolite',
+    descriptionIt:
+      'Impronte recenti deviano dal sentiero verso una radura o nicchia nascosta con possibili risorse.',
+    suggestedCheckIt: 'Percezione + Allerta o Natura',
+    difficulty: 3,
+  },
+  {
+    id: 'abandoned-camp',
+    environment: 'any',
+    titleIt: 'Accampamento Abbandonato in Fretta',
+    descriptionIt:
+      'Braci ancora tiepide e uno zaino lasciato a metà: qualcuno è fuggito poco fa.',
+    suggestedCheckIt: 'Acume + Allerta',
+    difficulty: 2,
+  },
+  {
+    id: 'cave-rockfall',
+    environment: 'cave',
+    titleIt: 'Crollo in Galleria',
+    descriptionIt:
+      'Massi instabili ostruiscono il tunnel principale; rumori forti potrebbero causare altre frane.',
+    suggestedCheckIt: 'Forza + Atletica o Percezione + Natura',
+    difficulty: 3,
+  },
+  {
+    id: 'cave-maze',
+    environment: 'cave',
+    titleIt: 'Bivio Labirintico ed Eco',
+    descriptionIt:
+      'Tre cunicoli identici e correnti d’aria ingannevoli rischiano di far perdere ore di marcia.',
+    suggestedCheckIt: 'Percezione + Natura o Allerta',
+    difficulty: 2,
+  },
+  {
+    id: 'water-current',
+    environment: 'water',
+    titleIt: 'Corrente Trasversale Forte',
+    descriptionIt:
+      'Un mulinello o corrente improvvisa spinge fuori rotta imbarcazioni e nuotatori.',
+    suggestedCheckIt: 'Forza + Atletica o Percezione + Natura',
+    difficulty: 3,
+  },
+  {
+    id: 'sea-fog',
+    environment: 'water',
+    titleIt: 'Banco di Nebbia Fitta',
+    descriptionIt:
+      'Una coltre umida azzera i punti di riferimento visivi lungo la costa o lo specchio d’acqua.',
+    suggestedCheckIt: 'Percezione + Allerta',
+    difficulty: 2,
+  },
+];
+
+export function generateTravelComplication(
+  environment: 'open' | 'cave' | 'water' | 'any' = 'any',
+  rng: () => number = Math.random,
+): TravelComplication {
+  const candidates =
+    environment === 'any'
+      ? TRAVEL_COMPLICATIONS_POOL
+      : TRAVEL_COMPLICATIONS_POOL.filter(
+          (c) => c.environment === environment || c.environment === 'any',
+        );
+  const picked = pickFrom(
+    candidates.length > 0 ? candidates : TRAVEL_COMPLICATIONS_POOL,
+    rng,
+  );
+  return {
+    ...picked,
+    summaryIt: `🧭 Imprevisto (${picked.titleIt}): ${picked.descriptionIt} [Prova consigliata: ${picked.suggestedCheckIt}, Diff. ${picked.difficulty}]`,
+  };
+}
+
+export interface QuickLootResult {
+  rank: RankId;
+  rankNameIt: string;
+  money: number;
+  itemId: string;
+  itemNameIt: string;
+  itemQty: number;
+  summaryIt: string;
+}
+
+const LOOT_TIER_BY_RANK: Record<
+  RankId,
+  {
+    nameIt: string;
+    minMoney: number;
+    maxMoney: number;
+    maxItemPrice: number;
+    minItemPrice: number;
+    maxQty: number;
+  }
+> = {
+  starter: {
+    nameIt: 'Iniziale',
+    minMoney: 150,
+    maxMoney: 350,
+    minItemPrice: 50,
+    maxItemPrice: 300,
+    maxQty: 2,
+  },
+  rookie: {
+    nameIt: 'Principiante',
+    minMoney: 300,
+    maxMoney: 650,
+    minItemPrice: 100,
+    maxItemPrice: 600,
+    maxQty: 2,
+  },
+  standard: {
+    nameIt: 'Standard',
+    minMoney: 600,
+    maxMoney: 1200,
+    minItemPrice: 200,
+    maxItemPrice: 1200,
+    maxQty: 3,
+  },
+  advanced: {
+    nameIt: 'Avanzato',
+    minMoney: 1200,
+    maxMoney: 2200,
+    minItemPrice: 400,
+    maxItemPrice: 2500,
+    maxQty: 3,
+  },
+  expert: {
+    nameIt: 'Esperto',
+    minMoney: 2200,
+    maxMoney: 3800,
+    minItemPrice: 600,
+    maxItemPrice: 4000,
+    maxQty: 3,
+  },
+  ace: {
+    nameIt: 'Asso',
+    minMoney: 3800,
+    maxMoney: 6000,
+    minItemPrice: 800,
+    maxItemPrice: 6000,
+    maxQty: 3,
+  },
+  master: {
+    nameIt: 'Maestro',
+    minMoney: 6000,
+    maxMoney: 9500,
+    minItemPrice: 1000,
+    maxItemPrice: 10000,
+    maxQty: 4,
+  },
+  champion: {
+    nameIt: 'Campione',
+    minMoney: 10000,
+    maxMoney: 15000,
+    minItemPrice: 1200,
+    maxItemPrice: 20000,
+    maxQty: 4,
+  },
+};
+
+export function generateQuickLootForRank(
+  rank: RankId,
+  itemsCatalog: ReadonlyArray<{
+    id: string;
+    nameIt: string;
+    price?: number | null;
+  }>,
+  rng: () => number = Math.random,
+): QuickLootResult {
+  const cfg = LOOT_TIER_BY_RANK[rank];
+  const steps = Math.max(1, Math.floor((cfg.maxMoney - cfg.minMoney) / 50) + 1);
+  const money =
+    cfg.minMoney + Math.min(steps - 1, Math.floor(rng() * steps)) * 50;
+
+  const pricedPool = itemsCatalog.filter((it) => {
+    const p = it.price ?? 0;
+    return p > 0 && p >= cfg.minItemPrice && p <= cfg.maxItemPrice;
+  });
+  const fallbackPool =
+    pricedPool.length > 0
+      ? pricedPool
+      : itemsCatalog.length > 0
+        ? itemsCatalog
+        : [{ id: 'poke-ball', nameIt: 'Poké Ball', price: 200 }];
+
+  const pickedItem = pickFrom(fallbackPool, rng);
+  const itemQty =
+    1 + Math.min(cfg.maxQty - 1, Math.floor(rng() * cfg.maxQty));
+
+  return {
+    rank,
+    rankNameIt: cfg.nameIt,
+    money,
+    itemId: pickedItem.id,
+    itemNameIt: pickedItem.nameIt,
+    itemQty,
+    summaryIt: `🎁 Bottino (${cfg.nameIt}): ₽${money.toLocaleString('it-IT')} + ${itemQty}× ${pickedItem.nameIt}`,
+  };
+}
+

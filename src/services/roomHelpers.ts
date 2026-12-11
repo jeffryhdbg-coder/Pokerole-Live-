@@ -1,17 +1,23 @@
-import type {
-  AccuracyRollResult,
-  CaptureAttemptResult,
-  DamageRollResult,
-  InitiativeRollResult,
-  ReactionResult,
+import {
+  normalizeTrainer,
+  runPartyRest,
+  type AccuracyRollResult,
+  type CaptureAttemptResult,
+  type DamageRollResult,
+  type GroupRewardPayload,
+  type InitiativeRollResult,
+  type ReactionResult,
 } from '../engine';
 import type {
   ArenaState,
   DefenseRuleMode,
+  GroupRestMode,
   NpcTrainer,
   PokeBallId,
   PokemonInstance,
+  PokemonSpecies,
   RankId,
+  SceneClock,
   WeatherId,
 } from '../types';
 
@@ -32,6 +38,7 @@ export interface RoomPlayerEntry {
   team: PokemonInstance[];
   money?: number;
   inventory?: Record<string, number>;
+  megaCharges?: number;
   joinedAt: number;
   updatedAt: number;
   lastPatchId: string;
@@ -79,6 +86,7 @@ export interface RoomDocument {
   updatedAt: number;
   defenseMode: DefenseRuleMode;
   weather: WeatherId;
+  sceneClock?: SceneClock;
   arena: ArenaState;
   wildRoster: PokemonInstance[];
   players: Record<string, RoomPlayerEntry>;
@@ -388,3 +396,320 @@ export function createEmptyArenaState(): ArenaState {
     combatLog: [],
   };
 }
+
+export const DEFAULT_ROOM_PLAYER_MONEY = 2000;
+
+/**
+ * Pure helper computing Firestore partial field updates for a Master batch
+ * reward/expense (₽, +PA to active team, N× item) across 1..M room participants.
+ */
+export function applyGroupRewardInRoomDoc(
+  roomDoc: RoomDocument,
+  targetPlayerIds: string[],
+  reward: GroupRewardPayload,
+  patchIdFactory: () => string = generatePatchId,
+  now: number = Date.now(),
+): {
+  affectedCount: number;
+  affectedNames: string[];
+  updatedEntries: Record<string, RoomPlayerEntry>;
+  firestoreFields: Record<string, unknown>;
+} {
+  const moneyDelta = Math.trunc(reward.moneyDelta ?? 0);
+  const tpDelta = Math.trunc(reward.tpDelta ?? 0);
+  const itemQty = Math.trunc(reward.itemQty ?? 0);
+  const hasMoney = moneyDelta !== 0;
+  const hasTp = tpDelta !== 0;
+  const hasItem = Boolean(reward.itemId && itemQty !== 0);
+
+  const uniqueIds = Array.from(new Set(targetPlayerIds));
+  const updatedEntries: Record<string, RoomPlayerEntry> = {};
+  const firestoreFields: Record<string, unknown> = {};
+  const affectedNames: string[] = [];
+
+  if (!hasMoney && !hasTp && !hasItem) {
+    return {
+      affectedCount: 0,
+      affectedNames,
+      updatedEntries,
+      firestoreFields,
+    };
+  }
+
+  for (const pid of uniqueIds) {
+    const entry = roomDoc.players?.[pid];
+    if (!entry) continue;
+
+    const patchId = patchIdFactory();
+    const curMoney = entry.money ?? DEFAULT_ROOM_PLAYER_MONEY;
+    const nextMoney = hasMoney ? Math.max(0, curMoney + moneyDelta) : entry.money;
+
+    let nextInventory = entry.inventory;
+    if (hasItem && reward.itemId) {
+      const inv = { ...(entry.inventory ?? {}) };
+      const nextQty = Math.max(0, (inv[reward.itemId] ?? 0) + itemQty);
+      if (nextQty <= 0) {
+        delete inv[reward.itemId];
+      } else {
+        inv[reward.itemId] = nextQty;
+      }
+      nextInventory = inv;
+    }
+
+    const nextTeam = hasTp
+      ? (entry.team ?? []).map((p) => ({
+          ...p,
+          trainingPoints: Math.max(0, p.trainingPoints + tpDelta),
+        }))
+      : entry.team;
+
+    const updated: RoomPlayerEntry = {
+      ...entry,
+      ...(nextMoney !== undefined ? { money: nextMoney } : {}),
+      ...(nextInventory !== undefined ? { inventory: nextInventory } : {}),
+      team: nextTeam,
+      updatedAt: now,
+      lastPatchId: patchId,
+    };
+
+    updatedEntries[pid] = updated;
+    affectedNames.push(entry.trainerName);
+
+    if (hasMoney) {
+      firestoreFields[`players.${pid}.money`] = nextMoney;
+    }
+    if (hasItem) {
+      firestoreFields[`players.${pid}.inventory`] = nextInventory ?? {};
+    }
+    if (hasTp) {
+      firestoreFields[`players.${pid}.team`] = nextTeam;
+    }
+    firestoreFields[`players.${pid}.updatedAt`] = now;
+    firestoreFields[`players.${pid}.lastPatchId`] = patchId;
+  }
+
+  return {
+    affectedCount: affectedNames.length,
+    affectedNames,
+    updatedEntries,
+    firestoreFields,
+  };
+}
+
+/**
+ * Pure helper computing Firestore partial field updates for a Pokédollar transfer
+ * between two participants in a Live Room.
+ */
+export function applyMoneyTransferInRoomDoc(
+  roomDoc: RoomDocument,
+  fromPlayerId: string,
+  toPlayerId: string,
+  amount: number,
+  patchId: string = generatePatchId(),
+  now: number = Date.now(),
+): {
+  ok: boolean;
+  errorIt?: string;
+  amount: number;
+  fromNextMoney?: number;
+  toNextMoney?: number;
+  firestoreFields?: Record<string, unknown>;
+} {
+  const fromP = roomDoc.players?.[fromPlayerId];
+  const toP = roomDoc.players?.[toPlayerId];
+  if (!fromP || !toP || fromPlayerId === toPlayerId) {
+    return {
+      ok: false,
+      errorIt: 'Seleziona due partecipanti diversi.',
+      amount: 0,
+    };
+  }
+  const safeAmount = Math.floor(amount);
+  if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+    return {
+      ok: false,
+      errorIt: 'Inserisci un importo valido maggiore di ₽0.',
+      amount: 0,
+    };
+  }
+  const fromCur = fromP.money ?? DEFAULT_ROOM_PLAYER_MONEY;
+  const toCur = toP.money ?? DEFAULT_ROOM_PLAYER_MONEY;
+  if (fromCur < safeAmount) {
+    return {
+      ok: false,
+      errorIt: `${fromP.trainerName} non ha abbastanza Pokédollari (disp.: ₽${fromCur}).`,
+      amount: 0,
+    };
+  }
+
+  const fromNextMoney = fromCur - safeAmount;
+  const toNextMoney = toCur + safeAmount;
+
+  return {
+    ok: true,
+    amount: safeAmount,
+    fromNextMoney,
+    toNextMoney,
+    firestoreFields: {
+      [`players.${fromPlayerId}.money`]: fromNextMoney,
+      [`players.${fromPlayerId}.updatedAt`]: now,
+      [`players.${fromPlayerId}.lastPatchId`]: patchId,
+      [`players.${toPlayerId}.money`]: toNextMoney,
+      [`players.${toPlayerId}.updatedAt`]: now,
+      [`players.${toPlayerId}.lastPatchId`]: patchId,
+    },
+  };
+}
+
+/**
+ * Pure helper computing Firestore partial field updates for an item quantity transfer
+ * between two participants in a Live Room.
+ */
+export function applyItemTransferInRoomDoc(
+  roomDoc: RoomDocument,
+  fromPlayerId: string,
+  toPlayerId: string,
+  itemId: string,
+  qty: number,
+  patchId: string = generatePatchId(),
+  now: number = Date.now(),
+): {
+  ok: boolean;
+  errorIt?: string;
+  qty: number;
+  fromNextInv?: Record<string, number>;
+  toNextInv?: Record<string, number>;
+  firestoreFields?: Record<string, unknown>;
+} {
+  const fromP = roomDoc.players?.[fromPlayerId];
+  const toP = roomDoc.players?.[toPlayerId];
+  if (!fromP || !toP || fromPlayerId === toPlayerId) {
+    return {
+      ok: false,
+      errorIt: 'Seleziona due partecipanti diversi.',
+      qty: 0,
+    };
+  }
+  const safeQty = Math.floor(qty);
+  if (!Number.isFinite(safeQty) || safeQty <= 0) {
+    return {
+      ok: false,
+      errorIt: 'Inserisci una quantità valida (almeno 1).',
+      qty: 0,
+    };
+  }
+  const fromInv = { ...(fromP.inventory ?? {}) };
+  const owned = fromInv[itemId] ?? 0;
+  if (owned < safeQty) {
+    return {
+      ok: false,
+      errorIt: `${fromP.trainerName} non possiede abbastanza unità (disp.: ${owned}).`,
+      qty: 0,
+    };
+  }
+
+  fromInv[itemId] = owned - safeQty;
+  if (fromInv[itemId] <= 0) {
+    delete fromInv[itemId];
+  }
+  const toInv = { ...(toP.inventory ?? {}) };
+  toInv[itemId] = (toInv[itemId] ?? 0) + safeQty;
+
+  return {
+    ok: true,
+    qty: safeQty,
+    fromNextInv: fromInv,
+    toNextInv: toInv,
+    firestoreFields: {
+      [`players.${fromPlayerId}.inventory`]: fromInv,
+      [`players.${fromPlayerId}.updatedAt`]: now,
+      [`players.${fromPlayerId}.lastPatchId`]: patchId,
+      [`players.${toPlayerId}.inventory`]: toInv,
+      [`players.${toPlayerId}.updatedAt`]: now,
+      [`players.${toPlayerId}.lastPatchId`]: patchId,
+    },
+  };
+}
+
+/**
+ * Pure helper computing Firestore partial updates for a Master Group Rest
+ * (Camp Rest with optional ration consumption OR Pokémon Center full medical heal).
+ */
+export function applyGroupRestInRoomDoc(
+  roomDoc: RoomDocument,
+  targetPlayerIds: string[],
+  speciesMap: Record<string, PokemonSpecies>,
+  defenseMode: DefenseRuleMode,
+  options: { mode?: GroupRestMode; consumeFood?: boolean } = {},
+  patchIdFactory: () => string = generatePatchId,
+  now: number = Date.now(),
+): {
+  affectedCount: number;
+  affectedNames: string[];
+  totalFoodConsumed: number;
+  updatedEntries: Record<string, RoomPlayerEntry>;
+  firestoreFields: Record<string, unknown>;
+} {
+  const uniqueIds = Array.from(new Set(targetPlayerIds));
+  const updatedEntries: Record<string, RoomPlayerEntry> = {};
+  const firestoreFields: Record<string, unknown> = {};
+  const affectedNames: string[] = [];
+  let totalFoodConsumed = 0;
+
+  for (const pid of uniqueIds) {
+    const entry = roomDoc.players?.[pid];
+    if (!entry) continue;
+
+    const tempTrainer = normalizeTrainer({
+      name: entry.trainerName,
+      rank: entry.trainerRank,
+      money: entry.money ?? DEFAULT_ROOM_PLAYER_MONEY,
+      inventory: entry.inventory ?? {},
+      megaCharges: entry.megaCharges ?? 10,
+    });
+
+    const restRes = runPartyRest(
+      tempTrainer,
+      entry.team ?? [],
+      speciesMap,
+      defenseMode,
+      options,
+    );
+
+    totalFoodConsumed += restRes.foodConsumed;
+    const patchId = patchIdFactory();
+    const nextInv = restRes.updatedTrainer.inventory ?? {};
+    const hasCustomInv = entry.inventory !== undefined || restRes.foodConsumed > 0;
+
+    const updated: RoomPlayerEntry = {
+      ...entry,
+      team: restRes.updatedTeam,
+      megaCharges: restRes.updatedTrainer.megaCharges,
+      ...(hasCustomInv ? { inventory: nextInv } : {}),
+      updatedAt: now,
+      lastPatchId: patchId,
+    };
+
+    updatedEntries[pid] = updated;
+    affectedNames.push(entry.trainerName);
+
+    firestoreFields[`players.${pid}.team`] = restRes.updatedTeam;
+    firestoreFields[`players.${pid}.megaCharges`] =
+      restRes.updatedTrainer.megaCharges;
+    if (hasCustomInv) {
+      firestoreFields[`players.${pid}.inventory`] = nextInv;
+    }
+    firestoreFields[`players.${pid}.updatedAt`] = now;
+    firestoreFields[`players.${pid}.lastPatchId`] = patchId;
+  }
+
+  return {
+    affectedCount: affectedNames.length,
+    affectedNames,
+    totalFoodConsumed,
+    updatedEntries,
+    firestoreFields,
+  };
+}
+
+

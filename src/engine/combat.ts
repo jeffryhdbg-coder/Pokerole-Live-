@@ -1,3 +1,4 @@
+import { hasAbility, normalizeAbilityId } from './abilities';
 import {
   rollChanceDice,
   rollDicePool,
@@ -105,7 +106,7 @@ export function getTypeEffectiveness(
     (Boolean(held?.removeGroundImmunity) && moveType === 'Ground');
 
   if (!bypassImmunity && defenderAbilityId) {
-    const ab = defenderAbilityId;
+    const ab = normalizeAbilityId(defenderAbilityId);
     if (
       (ab === 'lightning-rod' || ab === 'volt-absorb' || ab === 'motor-drive') &&
       moveType === 'Electric'
@@ -242,10 +243,11 @@ function isPinchAbilityActive(
 
   if (pokemon.currentHp > Math.floor(maxHp / 2)) return false;
 
+  const ab = normalizeAbilityId(pokemon.abilityId);
   return (
-    (pokemon.abilityId === 'overgrow' && moveType === 'Grass') ||
-    (pokemon.abilityId === 'blaze' && moveType === 'Fire') ||
-    (pokemon.abilityId === 'torrent' && moveType === 'Water')
+    (ab === 'overgrow' && moveType === 'Grass') ||
+    (ab === 'blaze' && moveType === 'Fire') ||
+    (ab === 'torrent' && moveType === 'Water')
   );
 }
 
@@ -253,10 +255,11 @@ function isTypeImmuneToPainByAbility(
   pokemon: PokemonInstance,
   moveType: PokemonType,
 ): boolean {
+  const ab = normalizeAbilityId(pokemon.abilityId);
   return (
-    (pokemon.abilityId === 'overgrow' && moveType === 'Grass') ||
-    (pokemon.abilityId === 'blaze' && moveType === 'Fire') ||
-    (pokemon.abilityId === 'torrent' && moveType === 'Water')
+    (ab === 'overgrow' && moveType === 'Grass') ||
+    (ab === 'blaze' && moveType === 'Fire') ||
+    (ab === 'torrent' && moveType === 'Water')
   );
 }
 
@@ -278,18 +281,19 @@ function getAttributeScore(
       attr as PhysicalAttributeKey,
       modifiers,
     );
+    const ab = normalizeAbilityId(pokemon.abilityId);
     if (weather === 'sunny') {
-      if (attr === 'dexterity' && pokemon.abilityId === 'chlorophyll') {
+      if (attr === 'dexterity' && ab === 'chlorophyll') {
         val = Math.min(10, val + 2);
       }
-      if (attr === 'special' && pokemon.abilityId === 'solar-power') {
+      if (attr === 'special' && ab === 'solar-power') {
         val = Math.min(10, val + 2);
       }
-    } else if (weather === 'rain' && attr === 'dexterity' && pokemon.abilityId === 'swift-swim') {
+    } else if (weather === 'rain' && attr === 'dexterity' && ab === 'swift-swim') {
       val = Math.min(10, val + 2);
-    } else if (weather === 'sandstorm' && attr === 'dexterity' && pokemon.abilityId === 'sand-rush') {
+    } else if (weather === 'sandstorm' && attr === 'dexterity' && ab === 'sand-rush') {
       val = Math.min(10, val + 2);
-    } else if (weather === 'hail' && attr === 'dexterity' && pokemon.abilityId === 'slush-rush') {
+    } else if (weather === 'hail' && attr === 'dexterity' && ab === 'slush-rush') {
       val = Math.min(10, val + 2);
     }
     return val;
@@ -415,7 +419,9 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
   const masterSkillBonus = rankCfg.skillRollBonusDice;
   const accuracyPositiveBuff =
     (attackerModifiers?.accuracy ?? 0) > 0 ? attackerModifiers!.accuracy! : 0;
-  const compoundEyesBonus = attacker.abilityId === 'compound-eyes' ? 2 : 0;
+  const attackerAb = normalizeAbilityId(attacker.abilityId);
+  const defenderAb = normalizeAbilityId(defender?.abilityId);
+  const compoundEyesBonus = attackerAb === 'compound-eyes' ? 2 : 0;
   const totalExtra = extraDice + accuracyPositiveBuff + compoundEyesBonus;
 
   const dicePool = Math.max(
@@ -433,12 +439,12 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
 
   const lowAccuracyPenalty = move.lowAccuracy ?? 0;
   const hustlePenalty =
-    attacker.abilityId === 'hustle' && move.category === 'Physical' ? 1 : 0;
+    attackerAb === 'hustle' && move.category === 'Physical' ? 1 : 0;
   const denseJunglePenalty =
     envChallenge === 'dense-jungle' && move.isRanged ? 1 : 0;
   const tangledFeetPenalty =
     defender &&
-    defender.abilityId === 'tangled-feet' &&
+    defenderAb === 'tangled-feet' &&
     defender.statuses.some((s) => s.id === 'confusion')
       ? 2
       : 0;
@@ -454,7 +460,7 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
     : Math.max(0, derived.pain.penalty - Math.max(0, ignoredPainSuccesses));
   const confusionPenalty = getConfusionPenaltyIfActive(attacker);
   const accuracyDebuffPenalty =
-    attacker.abilityId === 'keen-eye'
+    attackerAb === 'keen-eye'
       ? 0
       : Math.max(0, -(attackerModifiers?.accuracy ?? 0));
 
@@ -467,7 +473,7 @@ export function calculateAccuracyPool(input: AccuracyInput): AccuracyBreakdown {
     confusionPenalty +
     accuracyDebuffPenalty;
 
-  const superLuckReduction = attacker.abilityId === 'super-luck' ? 1 : 0;
+  const superLuckReduction = attackerAb === 'super-luck' ? 1 : 0;
   const critThreshold = Math.max(
     requiredSuccesses + 1,
     requiredSuccesses + (move.highCritical ? 2 : 3) - superLuckReduction,
@@ -801,6 +807,8 @@ export interface DamageRollResult {
   staticAbilityRoll?: ChanceRollResult;
   contactAbilityNote?: string;
   contactRecoilToAttacker?: number;
+  lifeOrbRecoilToAttacker?: number;
+  lifeOrbNote?: string;
   formulaSummaryText: string;
 }
 
@@ -827,13 +835,15 @@ export function calculateDamagePool(
     envChallenge = 'none',
   } = input;
 
+  const attackerAb = normalizeAbilityId(attacker.abilityId);
+  const defenderAb = normalizeAbilityId(defender.abilityId);
   const isMoldBreaker =
-    attacker.abilityId === 'mold-breaker' ||
-    attacker.abilityId === 'teravolt' ||
-    attacker.abilityId === 'turboblaze';
-  const effectiveDefenderAbility = isMoldBreaker ? undefined : defender.abilityId;
-  const isInfiltrator = attacker.abilityId === 'infiltrator';
-  const isAttackerUnaware = attacker.abilityId === 'unaware';
+    attackerAb === 'mold-breaker' ||
+    attackerAb === 'teravolt' ||
+    attackerAb === 'turboblaze';
+  const effectiveDefenderAbility = isMoldBreaker ? undefined : defenderAb;
+  const isInfiltrator = attackerAb === 'infiltrator';
+  const isAttackerUnaware = attackerAb === 'unaware';
   const isDefenderUnaware = effectiveDefenderAbility === 'unaware';
 
   const effectiveDefenderTypes: PokemonType[] =
@@ -976,7 +986,7 @@ export function calculateDamagePool(
     isDefenderUnaware ? undefined : attackerModifiers,
   );
 
-  if (!isSpecial && (attacker.abilityId === 'huge-power' || attacker.abilityId === 'pure-power')) {
+  if (!isSpecial && (attackerAb === 'huge-power' || attackerAb === 'pure-power')) {
     attackStatValue = Math.min(10, attackStatValue + 2);
   }
 
@@ -995,7 +1005,7 @@ export function calculateDamagePool(
   if (
     isSpecial &&
     weather === 'sunny' &&
-    attacker.abilityId === 'solar-power'
+    attackerAb === 'solar-power'
   ) {
     attackStatValue = Math.min(10, attackStatValue + 2);
   }
@@ -1008,7 +1018,7 @@ export function calculateDamagePool(
   const isTeraMatch =
     input.attackerTransform?.kind === 'terastallize' &&
     input.attackerTransform.teraType === move.type;
-  let stab = hasBaseStab ? (attacker.abilityId === 'adaptability' ? 2 : 1) : 0;
+  let stab = hasBaseStab ? (attackerAb === 'adaptability' ? 2 : 1) : 0;
   if (isTeraMatch) {
     stab = hasBaseStab ? Math.max(stab, 2) : Math.max(stab, 1);
   }
@@ -1020,7 +1030,7 @@ export function calculateDamagePool(
       : 0) + (input.useZMove ? 3 : 0);
   const criticalBonus =
     isCriticalHit && !holdBackCritical
-      ? attacker.abilityId === 'sniper'
+      ? attackerAb === 'sniper'
         ? 3
         : 2
       : 0;
@@ -1030,27 +1040,27 @@ export function calculateDamagePool(
     move.type,
   );
   let abilityBonus = pinchActive ? 2 : 0;
-  if (attacker.abilityId === 'technician' && move.power > 0 && move.power <= 2) {
+  if (attackerAb === 'technician' && move.power > 0 && move.power <= 2) {
     abilityBonus += 2;
   }
-  if (attacker.abilityId === 'strong-jaw' && move.isBite) {
+  if (attackerAb === 'strong-jaw' && move.isBite) {
     abilityBonus += 2;
   }
-  if (attacker.abilityId === 'sharpness' && move.isCutter) {
+  if (attackerAb === 'sharpness' && move.isCutter) {
     abilityBonus += 2;
   }
   if (
-    (attacker.abilityId === 'tough-claws' || attacker.abilityId === 'iron-fist') &&
+    (attackerAb === 'tough-claws' || attackerAb === 'iron-fist') &&
     !isSpecial &&
     !move.isRanged
   ) {
     abilityBonus += 1;
   }
-  if (attacker.abilityId === 'hustle' && !isSpecial) {
+  if (attackerAb === 'hustle' && !isSpecial) {
     abilityBonus += 2;
   }
   if (
-    attacker.abilityId === 'sheer-force' &&
+    attackerAb === 'sheer-force' &&
     move.chanceEffects &&
     move.chanceEffects.length > 0
   ) {
@@ -1219,11 +1229,13 @@ export function rollDamage(
   // Super-Effective bonus (+1 / +2) requires at least 1 rolled success!
   // Resistances (-1 / -2) always apply and can reduce damage down to 0.
   const baseDamage = Math.max(1, rolledSuccesses);
+  const attackerAb = normalizeAbilityId(input.attacker.abilityId);
+  const defenderAb = normalizeAbilityId(input.defender.abilityId);
   const isMoldBreaker =
-    input.attacker.abilityId === 'mold-breaker' ||
-    input.attacker.abilityId === 'teravolt' ||
-    input.attacker.abilityId === 'turboblaze';
-  const defAb = isMoldBreaker ? undefined : input.defender.abilityId;
+    attackerAb === 'mold-breaker' ||
+    attackerAb === 'teravolt' ||
+    attackerAb === 'turboblaze';
+  const defAb = isMoldBreaker ? undefined : defenderAb;
   let typeMod: number = breakdown.typeEffectiveness.modifier;
   if (
     typeMod > 0 &&
@@ -1231,7 +1243,7 @@ export function rollDamage(
   ) {
     typeMod = Math.max(0, typeMod - 1);
   }
-  if (typeMod < 0 && input.attacker.abilityId === 'tinted-lens') {
+  if (typeMod < 0 && attackerAb === 'tinted-lens') {
     typeMod = Math.min(0, typeMod + 1);
   }
 
@@ -1247,7 +1259,7 @@ export function rollDamage(
     dmg = Math.floor(dmg / 2);
   }
   const screens = input.defenderScreens ?? [];
-  const isInfiltrator = input.attacker.abilityId === 'infiltrator';
+  const isInfiltrator = attackerAb === 'infiltrator';
   const screenReduction =
     !isInfiltrator &&
     (screens.includes('aurora-veil') ||
@@ -1265,8 +1277,8 @@ export function rollDamage(
   const chanceResults: ChanceEffectRoll[] = [];
   const suppressSecondary =
     Boolean(input.forfeitAddedEffects) ||
-    input.attacker.abilityId === 'sheer-force';
-  const sereneGraceBonus = input.attacker.abilityId === 'serene-grace' ? 2 : 0;
+    attackerAb === 'sheer-force';
+  const sereneGraceBonus = attackerAb === 'serene-grace' ? 2 : 0;
   if (!suppressSecondary && input.move.chanceEffects) {
     for (const effect of input.move.chanceEffects) {
       chanceResults.push({
@@ -1280,28 +1292,42 @@ export function rollDamage(
 
   const isContact = input.move.category === 'Physical' && !input.move.isRanged;
   let staticAbilityRoll: ChanceRollResult | undefined;
-  let contactAbilityNote: string | undefined;
-  let contactRecoilToAttacker: number | undefined;
+  const contactNotes: string[] = [];
+  let contactRecoilToAttacker = 0;
   if (isContact) {
-    if (input.defender.abilityId === 'static') {
+    if (defenderAb === 'static') {
       staticAbilityRoll = rollChanceDice(3, rng);
-    } else if (input.defender.abilityId === 'flame-body') {
+    } else if (defenderAb === 'flame-body') {
       const r = rollChanceDice(3, rng);
-      if (r.triggered) contactAbilityNote = 'Corpodifuoco: attaccante Scottato!';
-    } else if (input.defender.abilityId === 'poison-point') {
+      if (r.triggered) contactNotes.push('Corpodifuoco: attaccante Scottato!');
+    } else if (defenderAb === 'poison-point') {
       const r = rollChanceDice(3, rng);
-      if (r.triggered) contactAbilityNote = 'Velenopunto: attaccante Avvelenato!';
-    } else if (input.defender.abilityId === 'effect-spore') {
+      if (r.triggered) contactNotes.push('Velenopunto: attaccante Avvelenato!');
+    } else if (defenderAb === 'effect-spore') {
       const r = rollChanceDice(3, rng);
-      if (r.triggered) contactAbilityNote = 'Spargispora: stato casuale (Veleno/Paralisi/Sonno)!';
+      if (r.triggered) contactNotes.push('Spargispora: stato casuale (Veleno/Paralisi/Sonno)!');
     } else if (
-      input.defender.abilityId === 'rough-skin' ||
-      input.defender.abilityId === 'iron-barbs'
+      defenderAb === 'rough-skin' ||
+      defenderAb === 'iron-barbs'
     ) {
-      contactRecoilToAttacker = 1;
-      contactAbilityNote = 'Cartavetro/Spineferrate: attaccante subisce 1 danno da contatto!';
+      contactRecoilToAttacker += 1;
+      contactNotes.push('Cartavetro/Spineferrate: attaccante subisce 1 danno da contatto!');
+    }
+
+    const defenderHeld = getHeldItemEffect(input.defender.heldItem);
+    if (defenderHeld?.rockyHelmet) {
+      contactRecoilToAttacker += 1;
+      contactNotes.push('Bitorzolelmo: attaccante subisce 1 danno da contatto!');
     }
   }
+
+  const attackerHeld = getHeldItemEffect(input.attacker.heldItem);
+  const lifeOrbRecoilToAttacker = attackerHeld?.lifeOrb ? 1 : undefined;
+  const lifeOrbNote = attackerHeld?.lifeOrb
+    ? 'Assorbisfera: attaccante subisce 1 danno!'
+    : undefined;
+  const contactAbilityNote =
+    contactNotes.length > 0 ? contactNotes.join(' • ') : undefined;
 
   const parts: string[] = [
     `${breakdown.formulaText} → ${diceRoll.successes} ${
@@ -1341,7 +1367,10 @@ export function rollDamage(
     chanceResults,
     staticAbilityRoll,
     contactAbilityNote,
-    contactRecoilToAttacker,
+    contactRecoilToAttacker:
+      contactRecoilToAttacker > 0 ? contactRecoilToAttacker : undefined,
+    lifeOrbRecoilToAttacker,
+    lifeOrbNote,
     formulaSummaryText,
   };
 }
@@ -1367,7 +1396,7 @@ export function applyDamageToPokemon(
   let nextHeldItem = pokemon.heldItem;
 
   if (
-    pokemon.abilityId === 'sturdy' &&
+    hasAbility(pokemon.abilityId, 'sturdy') &&
     pokemon.currentHp >= preDerived.maxHp &&
     pokemon.currentHp >= 2 &&
     nextHp === 0
@@ -1907,7 +1936,7 @@ export function resolveEntryHazardsOnSwitch(
   }
 
   const isAirborne =
-    species.types.includes('Flying') || pokemon.abilityId === 'levitate';
+    species.types.includes('Flying') || hasAbility(pokemon.abilityId, 'levitate');
 
   let current = { ...pokemon };
   let totalDamage = 0;
@@ -1971,7 +2000,7 @@ export function rollFleeAttempt(
   opponent: PokemonInstance,
   rng: () => number = Math.random,
 ): FleeAttemptResult {
-  if (runner.abilityId === 'run-away') {
+  if (hasAbility(runner.abilityId, 'run-away')) {
     return {
       runnerRoll: { dice: [], successes: 0, diceCount: 0 },
       opponentRoll: { dice: [], successes: 0, diceCount: 0 },
@@ -2007,4 +2036,42 @@ export function rollFleeAttempt(
     }`,
   };
 }
+
+export interface SpendMoveWillResult {
+  ok: boolean;
+  spent: boolean;
+  updatedPokemon: PokemonInstance;
+  noteIt?: string;
+}
+
+/**
+ * Deducts 1 Will Point for any move flagged with `costsWillPoint: true`.
+ */
+export function spendMoveWillPoint(
+  pokemon: PokemonInstance,
+  move: Pick<MoveData, 'nameIt' | 'costsWillPoint'>,
+): SpendMoveWillResult {
+  if (!move.costsWillPoint) {
+    return { ok: true, spent: false, updatedPokemon: pokemon };
+  }
+  if (pokemon.currentWill <= 0) {
+    return {
+      ok: false,
+      spent: false,
+      updatedPokemon: pokemon,
+      noteIt: `${pokemon.nickname} non ha PV sufficienti per ${move.nameIt} (0 PV)!`,
+    };
+  }
+  const nextWill = Math.max(0, pokemon.currentWill - 1);
+  return {
+    ok: true,
+    spent: true,
+    updatedPokemon: {
+      ...pokemon,
+      currentWill: nextWill,
+    },
+    noteIt: `${pokemon.nickname} spende 1 PV per ${move.nameIt} (${nextWill} PV rimasti)`,
+  };
+}
+
 

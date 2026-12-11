@@ -1,14 +1,25 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { applyNonStackingStatChange, normalizeTrainer } from '../engine';
+import {
+  DEFAULT_SCENE_CLOCK,
+  applyNonStackingStatChange,
+  applyRewardToTrainerAndTeam,
+  normalizeSceneClock,
+  normalizeTrainer,
+  runPartyRest,
+  type GroupRewardPayload,
+} from '../engine';
 import type {
   AppSavePayload,
   ArenaState,
   CombatLogEntry,
   DefenseRuleMode,
   DetailedStatModifiers,
+  GroupRestMode,
   NpcTrainer,
   PokemonInstance,
+  PokemonSpecies,
+  SceneClock,
   StatModifiers,
   Trainer,
   WeatherId,
@@ -196,6 +207,7 @@ interface GameStoreState {
   liveBackup: LiveSessionBackup | null;
   defenseMode: DefenseRuleMode;
   weather: WeatherId;
+  sceneClock: SceneClock;
   trainer: Trainer;
   team: PokemonInstance[];
   box: PokemonInstance[];
@@ -211,12 +223,21 @@ interface GameStoreState {
     team: PokemonInstance[];
     trainerName: string;
     trainerRank: Trainer['rank'];
+    money?: number;
+    inventory?: Record<string, number>;
+    megaCharges?: number;
   }) => void;
   exitLiveSession: () => void;
   resetLocalSession: () => void;
   setDefenseMode: (mode: DefenseRuleMode) => void;
   setWeather: (weather: WeatherId) => void;
+  updateSceneClock: (patch: Partial<SceneClock>) => void;
   updateTrainer: (patch: Partial<Trainer>) => void;
+  applyLocalGroupReward: (reward: GroupRewardPayload) => void;
+  applyLocalPartyRest: (
+    speciesMap: Record<string, PokemonSpecies>,
+    options?: { mode?: GroupRestMode; consumeFood?: boolean },
+  ) => { foodConsumed: number; summaryText: string };
 
   setSelectedTeamId: (id: string | null) => void;
   addPokemonToTeam: (pokemon: PokemonInstance) => { ok: boolean; reason?: string };
@@ -286,6 +307,7 @@ export function selectPersistedState(state: GameStoreState) {
     uiRole: state.uiRole,
     defenseMode: state.defenseMode,
     weather: state.weather,
+    sceneClock: state.sceneClock,
     trainer: state.liveBackup?.trainer ?? state.trainer,
     team: state.liveBackup?.team ?? state.team,
     box: state.box,
@@ -307,6 +329,7 @@ export const useGameStore = create<GameStoreState>()(
       liveBackup: null,
       defenseMode: 'videogame',
       weather: 'none',
+      sceneClock: { ...DEFAULT_SCENE_CLOCK },
       trainer: createInitialTrainer(),
       team: createInitialTeam(),
       box: [],
@@ -344,7 +367,14 @@ export const useGameStore = create<GameStoreState>()(
       // Isolamento Stanza Live: la squadra/profilo locali vengono messi da parte
       // (e restano quelli salvati in localStorage); dentro la stanza si vede
       // solo lo stato presente su Firestore.
-      enterLiveSession: ({ team, trainerName, trainerRank }) =>
+      enterLiveSession: ({
+        team,
+        trainerName,
+        trainerRank,
+        money,
+        inventory,
+        megaCharges,
+      }) =>
         set((state) => ({
           liveBackup: state.liveBackup ?? {
             team: state.team,
@@ -357,6 +387,9 @@ export const useGameStore = create<GameStoreState>()(
             ...(state.liveBackup?.trainer ?? state.trainer),
             name: trainerName,
             rank: trainerRank,
+            ...(money !== undefined ? { money } : {}),
+            ...(inventory !== undefined ? { inventory } : {}),
+            ...(megaCharges !== undefined ? { megaCharges } : {}),
           },
         })),
 
@@ -379,6 +412,7 @@ export const useGameStore = create<GameStoreState>()(
           liveBackup: null,
           defenseMode: 'videogame',
           weather: 'none',
+          sceneClock: { ...DEFAULT_SCENE_CLOCK },
           trainer: createInitialTrainer(),
           team: [],
           selectedTeamId: null,
@@ -398,6 +432,13 @@ export const useGameStore = create<GameStoreState>()(
         }),
       setDefenseMode: (mode) => set({ defenseMode: mode }),
       setWeather: (weather) => set({ weather }),
+      updateSceneClock: (patch) =>
+        set((state) => ({
+          sceneClock: normalizeSceneClock({
+            ...normalizeSceneClock(state.sceneClock),
+            ...patch,
+          }),
+        })),
       updateTrainer: (patch) =>
         set((state) => {
           const prev = normalizeTrainer(state.trainer);
@@ -421,6 +462,35 @@ export const useGameStore = create<GameStoreState>()(
             }),
           };
         }),
+
+      applyLocalGroupReward: (reward) =>
+        set((state) => {
+          const prev = normalizeTrainer(state.trainer);
+          const res = applyRewardToTrainerAndTeam(prev, state.team, reward);
+          return {
+            trainer: normalizeTrainer(res.updatedTrainer),
+            team: res.updatedTeam,
+          };
+        }),
+
+      applyLocalPartyRest: (speciesMap, options) => {
+        const cur = get();
+        const res = runPartyRest(
+          cur.trainer,
+          cur.team,
+          speciesMap,
+          cur.defenseMode,
+          options,
+        );
+        set({
+          trainer: normalizeTrainer(res.updatedTrainer),
+          team: res.updatedTeam,
+        });
+        return {
+          foodConsumed: res.foodConsumed,
+          summaryText: res.summaryText,
+        };
+      },
 
       setSelectedTeamId: (id) => set({ selectedTeamId: id }),
 
@@ -791,6 +861,7 @@ export const useGameStore = create<GameStoreState>()(
           team: state.liveBackup?.team ?? state.team,
           box: state.box,
           wildRoster: state.wildRoster,
+          sceneClock: normalizeSceneClock(state.sceneClock),
         };
         return JSON.stringify(payload, null, 2);
       },
@@ -837,6 +908,9 @@ export const useGameStore = create<GameStoreState>()(
           set((state) => ({
             defenseMode:
               parsed.defenseMode === 'tabletop' ? 'tabletop' : 'videogame',
+            sceneClock: parsed.sceneClock
+              ? normalizeSceneClock(parsed.sceneClock)
+              : state.sceneClock,
             trainer: normalizeTrainer({ ...createInitialTrainer(), ...parsed.trainer }),
             team: importedTeam,
             box: importedBox,
@@ -873,6 +947,7 @@ export const useGameStore = create<GameStoreState>()(
           activeTab: 'team',
           defenseMode: 'videogame',
           weather: 'none',
+          sceneClock: { ...DEFAULT_SCENE_CLOCK },
           trainer: createInitialTrainer(),
           team: createInitialTeam(),
           box: [],

@@ -14,7 +14,9 @@ import {
 import {
   POKEBALL_CONFIGS,
   RANK_CONFIGS,
+  SCENE_ENVIRONMENT_LABELS_IT,
   STATUS_LABELS_IT,
+  TIME_OF_DAY_LABELS_IT,
   type AccuracyRollResult,
   type CaptureAttemptResult,
   type DamageRollResult,
@@ -34,6 +36,7 @@ import type {
   PokeBallId,
   PokemonInstance,
   PokemonSpecies,
+  SceneClock,
   StatModifiers,
   StatusAilmentId,
   WeatherId,
@@ -70,6 +73,11 @@ export interface PlayerArenaViewProps {
   arena: ArenaState;
   groups: PlayerCombatantGroup[];
   activeWeather: WeatherId;
+  sceneClock?: SceneClock;
+  inCave?: boolean;
+  isNight?: boolean;
+  inWater?: boolean;
+  hasCaptureEnvOverride?: boolean;
   selectedMove?: MoveData;
   activeMoveId: string;
   accuracyResult: AccuracyRollResult | null;
@@ -99,6 +107,11 @@ export interface PlayerArenaViewProps {
   onSelectCombatant: (side: Side, refId: string) => void;
   onSwap: () => void;
   onSelectBall: (ball: PokeBallId) => void;
+  onSetCaptureFlag?: (
+    flag: 'inCave' | 'isNight' | 'inWater',
+    value: boolean,
+  ) => void;
+  onResetCaptureFlags?: () => void;
   onRollThrow: () => void;
   onAttemptCapture: () => void;
   onAddCaught: () => void;
@@ -520,6 +533,27 @@ export function PlayerArenaView(p: PlayerArenaViewProps) {
 
         {panel === 'capture' && (
           <div className="space-y-3 rounded-2xl border border-[#283142] bg-[#151922] p-3">
+            {p.sceneClock && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#283142] bg-[#10141c] px-2.5 py-1.5 text-xs text-slate-300">
+                <span>
+                  Scena:{' '}
+                  <strong className="text-slate-100">
+                    G{p.sceneClock.day} •{' '}
+                    {TIME_OF_DAY_LABELS_IT[p.sceneClock.timeOfDay]} •{' '}
+                    {SCENE_ENVIRONMENT_LABELS_IT[p.sceneClock.environment]}
+                  </strong>
+                </span>
+                {p.hasCaptureEnvOverride && p.onResetCaptureFlags && (
+                  <button
+                    type="button"
+                    onClick={p.onResetCaptureFlags}
+                    className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    Ripristina da Scena
+                  </button>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-2">
               {BALL_IDS.map((id) => (
                 <button
@@ -537,6 +571,50 @@ export function PlayerArenaView(p: PlayerArenaViewProps) {
                 </button>
               ))}
             </div>
+            {p.onSetCaptureFlag &&
+              (p.ballId === 'dusk-ball' || p.ballId === 'dive-ball') && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  {p.ballId === 'dusk-ball' && (
+                    <>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.inCave)}
+                          onChange={(e) =>
+                            p.onSetCaptureFlag?.('inCave', e.target.checked)
+                          }
+                          className="h-4 w-4 rounded accent-amber-400"
+                        />
+                        <span>Caverna (+4)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.isNight)}
+                          onChange={(e) =>
+                            p.onSetCaptureFlag?.('isNight', e.target.checked)
+                          }
+                          className="h-4 w-4 rounded accent-amber-400"
+                        />
+                        <span>Notte (+5)</span>
+                      </label>
+                    </>
+                  )}
+                  {p.ballId === 'dive-ball' && (
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(p.inWater)}
+                        onChange={(e) =>
+                          p.onSetCaptureFlag?.('inWater', e.target.checked)
+                        }
+                        className="h-4 w-4 rounded accent-sky-400"
+                      />
+                      <span>In Acqua (+4 dadi)</span>
+                    </label>
+                  )}
+                </div>
+              )}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

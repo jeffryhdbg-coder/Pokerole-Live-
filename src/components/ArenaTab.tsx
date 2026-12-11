@@ -25,9 +25,11 @@ import {
   NEUTRAL_MANEUVERS,
   POKEBALL_CONFIGS,
   RANK_CONFIGS,
+  SCENE_ENVIRONMENT_LABELS_IT,
   SCREEN_LABELS_IT,
   STATUS_LABELS_IT,
   TERRAIN_LABELS_IT,
+  TIME_OF_DAY_LABELS_IT,
   TRANSFORMATION_LABELS_IT,
   activateDynamax,
   activateMegaEvolution,
@@ -42,19 +44,22 @@ import {
   calculateDerivedStats,
   createEmptyBattlefield,
   createEmptyTransformation,
+  deriveCaptureFlagsFromSceneClock,
   detectMoveMultiHit,
   detectMoveRecoil,
   detectMoveTwoTurn,
   getBallConsumptionDelta,
   getDisobedienceStatus,
   getDynamaxMoveNameIt,
-  getHeldItemEffect,
+  getEntryAbilityPrompt,
   getInventoryCount,
   getMorphosynchroInfo,
   getTypeEffectiveness,
   getZMoveMaxEffects,
+  hasAbility,
   inflictStatus,
   maintainMegaEvolution,
+  normalizeSceneClock,
   normalizeTrainer,
   processEndOfRoundStatuses,
   recruitWildByFriendship,
@@ -63,6 +68,8 @@ import {
   resolveReaction,
   rollAccuracy,
   rollDamage,
+  spendMoveWillPoint,
+  type EntryAbilityPrompt,
   rollDicePool,
   rollDisobedienceCheck,
   rollEnvChallengeEndOfRound,
@@ -176,6 +183,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const trainer = useGameStore((s) => s.trainer);
   const defenseMode = useGameStore((s) => s.defenseMode);
   const weather = useGameStore((s) => s.weather);
+  const localSceneClock = useGameStore((s) => s.sceneClock);
   const arena = useGameStore((s) => s.arena);
 
   const setWeather = useGameStore((s) => s.setWeather);
@@ -233,6 +241,10 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const activeDefenseMode =
     isLive && roomDoc ? roomDoc.defenseMode : defenseMode;
   const activeWeather = isLive && roomDoc ? roomDoc.weather : weather;
+  const activeSceneClock =
+    isLive && roomDoc
+      ? normalizeSceneClock(roomDoc.sceneClock)
+      : normalizeSceneClock(localSceneClock);
   const activeArena = isLive && roomDoc ? roomDoc.arena : arena;
   const activeBattlefield: BattlefieldState =
     activeArena.battlefield ?? createEmptyBattlefield();
@@ -365,11 +377,21 @@ export function ArenaTab({ data }: ArenaTabProps) {
   const [damageAppliedForRoll, setDamageAppliedForRoll] = useState(false);
   const [effectsAppliedForRoll, setEffectsAppliedForRoll] = useState(false);
 
-  // Capture state
+  // Capture state (auto-populated from SceneClock with optional per-encounter override)
   const [ballId, setBallId] = useState<PokeBallId>('poke-ball');
-  const [inCave, setInCave] = useState(false);
-  const [isNight, setIsNight] = useState(false);
-  const [inWater, setInWater] = useState(false);
+  const [inCaveOverride, setInCaveOverride] = useState<boolean | null>(null);
+  const [isNightOverride, setIsNightOverride] = useState<boolean | null>(null);
+  const [inWaterOverride, setInWaterOverride] = useState<boolean | null>(null);
+  const {
+    inCave,
+    isNight,
+    inWater,
+    hasOverride: hasCaptureEnvOverride,
+  } = deriveCaptureFlagsFromSceneClock(activeSceneClock, {
+    inCave: inCaveOverride,
+    isNight: isNightOverride,
+    inWater: inWaterOverride,
+  });
   const [consumeBallFromBag, setConsumeBallFromBag] = useState(true);
   const [teraSelect, setTeraSelect] = useState<PokemonType>('Fire');
   const [useZMoveNext, setUseZMoveNext] = useState(false);
@@ -686,8 +708,20 @@ export function ArenaTab({ data }: ArenaTabProps) {
       return;
     }
 
+    let effectiveAttacker = attacker;
+    if (selectedMove.costsWillPoint && attackerRefId) {
+      const willRes = spendMoveWillPoint(attacker, selectedMove);
+      if (willRes.spent) {
+        effectiveAttacker = willRes.updatedPokemon;
+        mutateCombatantPokemon(attackerRefId, willRes.updatedPokemon);
+      }
+      if (willRes.noteIt) {
+        logCombatEvent('status', willRes.noteIt);
+      }
+    }
+
     const acc = rollAccuracy({
-      attacker,
+      attacker: effectiveAttacker,
       attackerSpecies,
       move: selectedMove,
       defender,
@@ -709,7 +743,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
     if (alsoRollDamage && acc.hit && selectedMove.category !== 'Support') {
       nextDamage = rollDamage(
         {
-          attacker,
+          attacker: effectiveAttacker,
           attackerSpecies,
           defender,
           defenderSpecies,
@@ -748,10 +782,14 @@ export function ArenaTab({ data }: ArenaTabProps) {
         activeBattlefield.attackerTransform?.kind === 'gigamax'
           ? getDynamaxMoveNameIt(selectedMove.type, selectedMove.category)
           : selectedMove.nameIt;
+      const damageNotes = [
+        nextDamage.contactAbilityNote,
+        nextDamage.lifeOrbNote,
+      ].filter(Boolean);
       logCombatEvent(
         'damage',
         `${moveDisplayName}${useZMoveNext ? ' (MOSSA Z!)' : ''} vs ${defender.nickname}: ${nextDamage.formulaSummaryText}${
-          nextDamage.contactAbilityNote ? ` • ${nextDamage.contactAbilityNote}` : ''
+          damageNotes.length > 0 ? ` • ${damageNotes.join(' • ')}` : ''
         }`,
       );
     }
@@ -913,20 +951,19 @@ export function ArenaTab({ data }: ArenaTabProps) {
 
     if (attacker && attackerRefId && attackerSpecies && selectedMove) {
       let attackerRecoil = 0;
-      const attHeld = getHeldItemEffect(attacker.heldItem);
-      const defHeld = getHeldItemEffect(defender.heldItem);
-      if (attHeld?.lifeOrb && effectiveDamageResult.finalDamage > 0) {
-        attackerRecoil += 1;
-        extraNotes.push(`${attacker.nickname} −1 PS (Assorbisfera)`);
+      const lifeOrbRecoil = effectiveDamageResult.lifeOrbRecoilToAttacker ?? 0;
+      if (lifeOrbRecoil > 0) {
+        attackerRecoil += lifeOrbRecoil;
+        extraNotes.push(`${attacker.nickname} −${lifeOrbRecoil} PS (Assorbisfera)`);
       }
-      if (
-        defHeld?.rockyHelmet &&
-        selectedMove.category === 'Physical' &&
-        !selectedMove.isRanged &&
-        effectiveDamageResult.finalDamage > 0
-      ) {
-        attackerRecoil += 1;
-        extraNotes.push(`${attacker.nickname} −1 PS (Bitorzolelmo)`);
+      const contactRecoil = effectiveDamageResult.contactRecoilToAttacker ?? 0;
+      if (contactRecoil > 0) {
+        attackerRecoil += contactRecoil;
+        const contactReason =
+          effectiveDamageResult.contactAbilityNote ?? 'Danno da contatto';
+        extraNotes.push(
+          `${attacker.nickname} −${contactRecoil} PS (${contactReason})`,
+        );
       }
       if (detectMoveRecoil(selectedMove) && res.actualDamage > 0) {
         const rec = rollRecoilDamage(res.actualDamage);
@@ -971,6 +1008,19 @@ export function ArenaTab({ data }: ArenaTabProps) {
 
     const appliedNotes: string[] = [];
 
+    // Deduct Will Point if not already deducted during accuracy roll
+    let currentAttacker = attacker;
+    if (selectedMove.costsWillPoint && !effectiveAccuracyResult) {
+      const willRes = spendMoveWillPoint(attacker, selectedMove);
+      if (willRes.spent) {
+        currentAttacker = willRes.updatedPokemon;
+        mutateCombatantPokemon(attackerRefId, willRes.updatedPokemon);
+      }
+      if (willRes.noteIt) {
+        appliedNotes.push(willRes.noteIt);
+      }
+    }
+
     // Healing move
     if (selectedMove.healHp && attackerDerived) {
       let healAmount = selectedMove.healHp;
@@ -978,22 +1028,12 @@ export function ArenaTab({ data }: ArenaTabProps) {
         healAmount =
           activeWeather === 'sunny' ? 5 : activeWeather !== 'none' ? 1 : 3;
       }
-      if (selectedMove.costsWillPoint && attacker.currentWill > 0) {
-        mutateCombatantPokemon(attackerRefId, (p) => ({
-          ...p,
-          currentHp: Math.min(attackerDerived.maxHp, p.currentHp + healAmount),
-          currentWill: Math.max(0, p.currentWill - 1),
-        }));
-        appliedNotes.push(`${attacker.nickname} cura ${healAmount} PS (−1 PV)`);
-      } else if (!selectedMove.costsWillPoint) {
-        mutateCombatantPokemon(attackerRefId, (p) => ({
-          ...p,
-          currentHp: Math.min(attackerDerived.maxHp, p.currentHp + healAmount),
-        }));
-        appliedNotes.push(`${attacker.nickname} cura ${healAmount} PS`);
-      } else {
-        appliedNotes.push('PV insufficienti per attivare la cura!');
-      }
+      mutateCombatantPokemon(attackerRefId, (p) => ({
+        ...p,
+        currentHp: Math.min(attackerDerived.maxHp, p.currentHp + healAmount),
+        currentWill: currentAttacker.currentWill,
+      }));
+      appliedNotes.push(`${attacker.nickname} cura ${healAmount} PS`);
     }
 
     const applyStatChangeUnified = async (
@@ -1142,7 +1182,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
       let updated = tick.updatedPokemon;
       if (
         activeWeather === 'rain' &&
-        updated.abilityId === 'rain-dish' &&
+        hasAbility(updated.abilityId, 'rain-dish') &&
         attackerDerived
       ) {
         updated = {
@@ -1151,7 +1191,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
         };
         messages.push(`${attacker.nickname} recupera 1 PS (Copripioggia).`);
       }
-      if (activeWeather === 'sunny' && updated.abilityId === 'solar-power') {
+      if (activeWeather === 'sunny' && hasAbility(updated.abilityId, 'solar-power')) {
         updated = { ...updated, currentHp: Math.max(0, updated.currentHp - 1) };
         messages.push(`${attacker.nickname} subisce 1 danno (Solarpotere).`);
       }
@@ -1174,7 +1214,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
       let updated = tick.updatedPokemon;
       if (
         activeWeather === 'rain' &&
-        updated.abilityId === 'rain-dish' &&
+        hasAbility(updated.abilityId, 'rain-dish') &&
         defenderDerived
       ) {
         updated = {
@@ -1183,7 +1223,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
         };
         messages.push(`${defender.nickname} recupera 1 PS (Copripioggia).`);
       }
-      if (activeWeather === 'sunny' && updated.abilityId === 'solar-power') {
+      if (activeWeather === 'sunny' && hasAbility(updated.abilityId, 'solar-power')) {
         updated = { ...updated, currentHp: Math.max(0, updated.currentHp - 1) };
         messages.push(`${defender.nickname} subisce 1 danno (Solarpotere).`);
       }
@@ -1872,6 +1912,11 @@ export function ArenaTab({ data }: ArenaTabProps) {
         arena={activeArena}
         groups={playerGroups}
         activeWeather={activeWeather}
+        sceneClock={activeSceneClock}
+        inCave={inCave}
+        isNight={isNight}
+        inWater={inWater}
+        hasCaptureEnvOverride={hasCaptureEnvOverride}
         selectedMove={selectedMove}
         activeMoveId={activeMoveId}
         accuracyResult={effectiveAccuracyResult}
@@ -1930,6 +1975,16 @@ export function ArenaTab({ data }: ArenaTabProps) {
           else swapArenaCombatants();
         }}
         onSelectBall={(b) => patchLiveBattle({ ballId: b })}
+        onSetCaptureFlag={(flag, value) => {
+          if (flag === 'inCave') setInCaveOverride(value);
+          else if (flag === 'isNight') setIsNightOverride(value);
+          else setInWaterOverride(value);
+        }}
+        onResetCaptureFlags={() => {
+          setInCaveOverride(null);
+          setIsNightOverride(null);
+          setInWaterOverride(null);
+        }}
         onRollThrow={handleRollTrainerThrow}
         onAttemptCapture={handleAttemptCapture}
         onAddCaught={handleAddCaughtToTeam}
@@ -1957,6 +2012,153 @@ export function ArenaTab({ data }: ArenaTabProps) {
       />
     );
   }
+
+  const entryAbilityItems = [
+    attacker && attackerRefId
+      ? {
+          side: 'attacker' as const,
+          refId: attackerRefId,
+          pokemon: attacker,
+          prompt: getEntryAbilityPrompt(attacker.abilityId),
+        }
+      : null,
+    defender && defenderRefId && defenderRefId !== attackerRefId
+      ? {
+          side: 'defender' as const,
+          refId: defenderRefId,
+          pokemon: defender,
+          prompt: getEntryAbilityPrompt(defender.abilityId),
+        }
+      : null,
+  ].filter(
+    (
+      item,
+    ): item is {
+      side: 'attacker' | 'defender';
+      refId: string;
+      pokemon: PokemonInstance;
+      prompt: EntryAbilityPrompt;
+    } => Boolean(item && item.prompt),
+  );
+
+  const handleApplyEntryAbility = async (
+    side: 'attacker' | 'defender',
+    pokemon: PokemonInstance,
+    prompt: EntryAbilityPrompt,
+  ) => {
+    const oppSide = side === 'attacker' ? 'defender' : 'attacker';
+    const oppPokemon = side === 'attacker' ? defender : attacker;
+    const oppRefId = side === 'attacker' ? defenderRefId : attackerRefId;
+    const oppDerived = side === 'attacker' ? defenderDerived : attackerDerived;
+
+    const applyStatChange = async (
+      targetSide: 'attacker' | 'defender',
+      stat: keyof StatModifiers,
+      delta: number,
+    ) => {
+      if (isLive) {
+        return applyRoomMoveStatChange(targetSide, stat, delta);
+      }
+      return applyArenaMoveStatChange(targetSide, stat, delta);
+    };
+
+    if (prompt.kind === 'weather' && prompt.weather) {
+      if (isLive) await setRoomWeather(prompt.weather);
+      else setWeather(prompt.weather);
+      const weatherLabels: Record<WeatherId, string> = {
+        none: 'Normale',
+        sunny: 'Sole Cocente',
+        rain: 'Pioggia',
+        sandstorm: 'Tempesta di Sabbia',
+        hail: 'Grandine / Neve',
+      };
+      logCombatEvent(
+        'info',
+        `🌦️ ${pokemon.nickname} attiva ${prompt.nameIt}: Meteo impostato su ${weatherLabels[prompt.weather]}!`,
+      );
+      return;
+    }
+
+    if (prompt.kind === 'terrain' && prompt.terrain) {
+      patchBattlefield({ terrain: prompt.terrain });
+      logCombatEvent(
+        'info',
+        `🌿 ${pokemon.nickname} attiva ${prompt.nameIt}: ${TERRAIN_LABELS_IT[prompt.terrain]} attivo!`,
+      );
+      return;
+    }
+
+    if (prompt.kind === 'intimidate') {
+      if (!oppPokemon) {
+        logCombatEvent(
+          'info',
+          `😠 ${pokemon.nickname} attiva Prepotenza (nessun avversario selezionato).`,
+        );
+        return;
+      }
+      await applyStatChange(oppSide, 'strength', -1);
+      logCombatEvent(
+        'status',
+        `😠 ${pokemon.nickname} attiva Prepotenza: −1 Forza a ${oppPokemon.nickname}!`,
+      );
+      return;
+    }
+
+    if (prompt.kind === 'download') {
+      const targetStat: keyof StatModifiers =
+        oppDerived && oppDerived.effectiveDefense < oppDerived.effectiveSpDefense
+          ? 'strength'
+          : 'special';
+      await applyStatChange(side, targetStat, 1);
+      logCombatEvent(
+        'status',
+        `🤖 ${pokemon.nickname} attiva Download: +1 ${
+          targetStat === 'strength' ? 'Forza' : 'Speciale'
+        }!`,
+      );
+      return;
+    }
+
+    if (prompt.kind === 'pressure') {
+      if (!oppPokemon || !oppRefId) {
+        logCombatEvent(
+          'info',
+          `👁️ ${pokemon.nickname} attiva Pressione (nessun avversario selezionato).`,
+        );
+        return;
+      }
+      const spent = Math.ceil(oppPokemon.currentWill / 2);
+      const nextWill = Math.max(0, oppPokemon.currentWill - spent);
+      mutateCombatantPokemon(oppRefId, (p) => ({
+        ...p,
+        currentWill: nextWill,
+      }));
+      logCombatEvent(
+        'status',
+        `👁️ ${pokemon.nickname} attiva Pressione: ${oppPokemon.nickname} spende ${spent} PV (${nextWill} PV rimasti)!`,
+      );
+      return;
+    }
+
+    if (prompt.kind === 'frisk') {
+      if (!oppPokemon) {
+        logCombatEvent(
+          'info',
+          `🔍 ${pokemon.nickname} attiva Indagine (nessun avversario selezionato).`,
+        );
+        return;
+      }
+      const itemName = oppPokemon.heldItem
+        ? (data.itemsMap[oppPokemon.heldItem]?.nameIt ?? oppPokemon.heldItem)
+        : null;
+      logCombatEvent(
+        'info',
+        itemName
+          ? `🔍 ${pokemon.nickname} attiva Indagine: ${oppPokemon.nickname} tiene ${itemName}!`
+          : `🔍 ${pokemon.nickname} attiva Indagine: ${oppPokemon.nickname} non tiene alcuno strumento.`,
+      );
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -2035,6 +2237,46 @@ export function ArenaTab({ data }: ArenaTabProps) {
           </button>
         </div>
       </div>
+
+      {/* Prompt 1-clic Master: Abilità d'Ingresso / Meteo / Campo */}
+      {entryAbilityItems.length > 0 && (
+        <section
+          aria-label="Abilità d'ingresso in campo"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs"
+        >
+          <div className="flex items-center gap-2 font-semibold text-amber-200">
+            <Sparkles className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>Abilità d&apos;Ingresso (conferma Master 1-clic):</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {entryAbilityItems.map(({ side, pokemon, prompt }) => {
+              const alreadyActive =
+                (prompt.kind === 'weather' && activeWeather === prompt.weather) ||
+                (prompt.kind === 'terrain' &&
+                  activeBattlefield.terrain === prompt.terrain);
+              return (
+                <button
+                  key={`${side}-${pokemon.instanceId}-${prompt.canonicalId}`}
+                  type="button"
+                  disabled={alreadyActive}
+                  title={prompt.descriptionIt}
+                  onClick={() => void handleApplyEntryAbility(side, pokemon, prompt)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+                    alreadyActive
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 opacity-80'
+                      : 'border-amber-400/50 bg-amber-500/20 text-amber-100 hover:bg-amber-500/35'
+                  }`}
+                >
+                  <span>
+                    {pokemon.nickname} ({prompt.nameIt}) →{' '}
+                    {alreadyActive ? 'Già attivo ✓' : prompt.buttonLabelIt}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Blocco 4: Campo, Barriere, Trappole, Multi-Colpo, 2 Turni, Reazioni & Fuga */}
       <details className="rounded-2xl border border-[#283142] bg-[#151922] px-4 py-3 text-xs">
@@ -3440,6 +3682,30 @@ export function ArenaTab({ data }: ArenaTabProps) {
                   </select>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#283142] bg-[#10141c] px-3 py-1.5 text-xs text-slate-300">
+                  <span>
+                    Scena attiva:{' '}
+                    <strong className="text-slate-100">
+                      G{activeSceneClock.day} •{' '}
+                      {TIME_OF_DAY_LABELS_IT[activeSceneClock.timeOfDay]} •{' '}
+                      {SCENE_ENVIRONMENT_LABELS_IT[activeSceneClock.environment]}
+                    </strong>
+                  </span>
+                  {hasCaptureEnvOverride && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInCaveOverride(null);
+                        setIsNightOverride(null);
+                        setInWaterOverride(null);
+                      }}
+                      className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      Ripristina da Scena
+                    </button>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                   <label className="inline-flex items-center gap-1.5">
                     <input
@@ -3456,7 +3722,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
                         <input
                           type="checkbox"
                           checked={inCave}
-                          onChange={(e) => setInCave(e.target.checked)}
+                          onChange={(e) => setInCaveOverride(e.target.checked)}
                           className="h-4 w-4 rounded accent-amber-400"
                         />
                         <span>Caverna (+4)</span>
@@ -3465,7 +3731,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
                         <input
                           type="checkbox"
                           checked={isNight}
-                          onChange={(e) => setIsNight(e.target.checked)}
+                          onChange={(e) => setIsNightOverride(e.target.checked)}
                           className="h-4 w-4 rounded accent-amber-400"
                         />
                         <span>Notte (+5)</span>
@@ -3477,7 +3743,7 @@ export function ArenaTab({ data }: ArenaTabProps) {
                       <input
                         type="checkbox"
                         checked={inWater}
-                        onChange={(e) => setInWater(e.target.checked)}
+                        onChange={(e) => setInWaterOverride(e.target.checked)}
                         className="h-4 w-4 rounded accent-sky-400"
                       />
                       <span>In Acqua (+4 dadi)</span>

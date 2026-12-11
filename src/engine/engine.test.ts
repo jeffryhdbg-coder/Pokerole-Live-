@@ -5,16 +5,21 @@ import typeChartData from '../../public/data/typeChart.json';
 import abilitiesData from '../../public/data/abilities.json';
 import itemsData from '../../public/data/items.json';
 import {
+  DEFAULT_SCENE_CLOCK,
+  FREE_EXPENSE_PRESETS,
   HABITAT_CONFIGS,
+  MASTER_CHEAT_SHEET,
   POKEROLE_NATURES_IT,
   RANK_CONFIGS,
   RANK_ORDER,
   activateDynamax,
   activateMegaEvolution,
   activateTerastallize,
+  advanceSceneClock,
   applyDamageToPokemon,
   applyItemToPokemon,
   applyNonStackingStatChange,
+  applyRewardToTrainerAndTeam,
   applyTmItemToPokemon,
   attemptCapture,
   buyItem,
@@ -24,32 +29,44 @@ import {
   calculateDerivedStats,
   calculateTrainerDerivedStats,
   canOvercomeLimits,
+  compareSkillCheckResults,
   createPokemonFromSpecies,
   createSecretMasterRoll,
+  deriveCaptureFlagsFromSceneClock,
   detectMoveMultiHit,
   detectMoveRecoil,
   evolvePokemon,
   executeItemTrade,
+  executeMoneyTransfer,
   executePokemonSwap,
+  spendFreeMoney,
   findEvolutionCandidates,
   generateHabitatEncounter,
   generateHordeEncounter,
+  generateQuickLootForRank,
+  generateQuickNpcProfile,
+  generateTravelComplication,
   generateWildPokemon,
   getBallConsumptionDelta,
   getDisobedienceStatus,
   getDynamaxMoveNameIt,
+  getEntryAbilityPrompt,
   getInventoryCount,
   getLearnableMovesForRank,
   getMorphosynchroInfo,
+  getNarrativeAbilityReminders,
   getPainPenalization,
   getRetrainTpCost,
   getSellPrice,
   getSpentPoints,
   getTypeEffectiveness,
   getZMoveMaxEffects,
+  hasAbility,
   inflictStatus,
   learnMoveOvercomeLimits,
   maintainMegaEvolution,
+  normalizeAbilityId,
+  normalizeSceneClock,
   normalizeTrainer,
   probabilityAtLeastSuccesses,
   processEndOfRoundStatuses,
@@ -58,6 +75,7 @@ import {
   rememberMoveWithTp,
   resolveEntryHazardsOnSwitch,
   resolveMultiHitAttack,
+  resolveOpposedSkillCheck,
   resolveReaction,
   retrainPokemon,
   rollAccuracy,
@@ -68,6 +86,7 @@ import {
   rollEnvChallengeEndOfRound,
   rollFleeAttempt,
   rollInitiative,
+  spendMoveWillPoint,
   rollMorphosynchroStatusCure,
   rollPokemonManeuver,
   rollPokemonSkillCheck,
@@ -77,6 +96,8 @@ import {
   rollTrainerSkillCheck,
   runCampRest,
   runDaycareStay,
+  runPartyRest,
+  runPokemonCenterRest,
   runTrainingSession,
   sellItem,
   teachMoveViaTutor,
@@ -2077,6 +2098,645 @@ describe('alpha-1.0.S Blocco 4: 8 Habitat, Orde (2-5), Tiri Segreti Master & Sca
     expect(swap.tradeEvolutionTriggers[0].speciesName).toBe('Poliwhirl');
   });
 });
+
+describe('alpha-1.1.S Blocco 1: Normalizzazione Abilità IT/EN, Strumenti, Mosse Sonore, Volontà & Ingresso', () => {
+  const items = itemsData as ItemData[];
+  const itemsMap = Object.fromEntries(items.map((it) => [it.id, it])) as Record<
+    string,
+    ItemData
+  >;
+
+  it('normalizes Italian dataset ability slugs to canonical engine IDs (IT <-> EN)', () => {
+    expect(normalizeAbilityId('levitazione')).toBe('levitate');
+    expect(normalizeAbilityId('levitate')).toBe('levitate');
+    expect(normalizeAbilityId('adattabilita')).toBe('adaptability');
+    expect(normalizeAbilityId('tecnico')).toBe('technician');
+    expect(normalizeAbilityId('vigore')).toBe('sturdy');
+    expect(normalizeAbilityId('assorbacqua')).toBe('water-absorb');
+    expect(normalizeAbilityId('assorbivolt')).toBe('volt-absorb');
+    expect(normalizeAbilityId('antisuono')).toBe('soundproof');
+    expect(normalizeAbilityId('velenopunte')).toBe('poison-point');
+    expect(hasAbility('dentistretti', 'guts')).toBe(true);
+    expect(hasAbility('rompiforma', 'mold-breaker')).toBe(true);
+
+    // Levitazione (Italian slug) grants Ground immunity & Spikes immunity
+    const effGround = getTypeEffectiveness(
+      'Ground',
+      ['Electric'],
+      typeChart,
+      'levitazione',
+    );
+    expect(effGround.immune).toBe(true);
+
+    const pika = createPokemonFromSpecies(speciesMap.pikachu, 'standard', movesMap);
+    pika.abilityId = 'levitazione';
+    const hazardRes = resolveEntryHazardsOnSwitch(
+      pika,
+      speciesMap.pikachu,
+      ['spikes'],
+      typeChart,
+    );
+    expect(hazardRes.totalDamage).toBe(0);
+
+    // Assorbacqua & Assorbivolt (Italian slugs)
+    expect(
+      getTypeEffectiveness('Water', ['Fire'], typeChart, 'assorbacqua').immune,
+    ).toBe(true);
+    expect(
+      getTypeEffectiveness('Electric', ['Water'], typeChart, 'assorbivolt').immune,
+    ).toBe(true);
+
+    // Vigore (Italian slug) prevents OHKO from full HP
+    const bulba = createPokemonFromSpecies(speciesMap.bulbasaur, 'standard', movesMap);
+    bulba.abilityId = 'vigore';
+    const maxHp = calculateDerivedStats(bulba, speciesMap.bulbasaur, 'videogame').maxHp;
+    bulba.currentHp = maxHp;
+    const hit = applyDamageToPokemon(bulba, speciesMap.bulbasaur, 50, 'videogame');
+    expect(hit.sturdyTriggered).toBe(true);
+    expect(hit.updatedPokemon.currentHp).toBe(1);
+
+    // Adattabilita (+2 STAB) & Tecnico (+2 bonus on power <= 2)
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'standard',
+      movesMap,
+    );
+    charmander.abilityId = 'adattabilita';
+    const adaptPool = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(adaptPool.stab).toBe(2);
+
+    charmander.abilityId = 'tecnico';
+    const techPool = calculateDamagePool(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.tackle,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(techPool.abilityBonus).toBe(2);
+  });
+
+  it('applies Life Orb (assorbisfera) and Rocky Helmet (bitorzolelmo) recoil in rollDamage', () => {
+    const charmander = createPokemonFromSpecies(
+      speciesMap.charmander,
+      'standard',
+      movesMap,
+    );
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    charmander.heldItem = 'assorbisfera';
+    bulba.heldItem = 'bitorzolelmo';
+
+    // Contact physical move triggers BOTH Life Orb (1) and Rocky Helmet (1)
+    const contactHit = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.tackle,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([5, 5, 1, 1, 1, 1]),
+    );
+    expect(contactHit.lifeOrbRecoilToAttacker).toBe(1);
+    expect(contactHit.lifeOrbNote).toContain('Assorbisfera');
+    expect(contactHit.contactRecoilToAttacker).toBe(1);
+    expect(contactHit.contactAbilityNote).toContain('Bitorzolelmo');
+
+    // Stacking Cartavetro (Italian slug) + Bitorzolelmo = 2 contact recoil
+    bulba.abilityId = 'cartavetro';
+    const stackedContact = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.tackle,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([5, 5, 1, 1, 1, 1]),
+    );
+    expect(stackedContact.contactRecoilToAttacker).toBe(2);
+
+    // Special/ranged move triggers Life Orb (1) but NOT Rocky Helmet
+    const specialHit = rollDamage(
+      {
+        attacker: charmander,
+        attackerSpecies: speciesMap.charmander,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.ember,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+      seqRng([5, 5, 1, 1, 1, 1]),
+    );
+    expect(specialHit.lifeOrbRecoilToAttacker).toBe(1);
+    expect(specialHit.contactRecoilToAttacker).toBeUndefined();
+  });
+
+  it('cures lethalDamage when using Baccacedro (curesLethal)', () => {
+    const trainer = normalizeTrainer({ inventory: { baccacedro: 2 } });
+    const bulba = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'standard',
+      movesMap,
+    );
+    const maxHp = calculateDerivedStats(bulba, speciesMap.bulbasaur, 'videogame').maxHp;
+    bulba.currentHp = Math.max(1, maxHp - 3);
+    bulba.lethalDamage = 2;
+
+    const res = applyItemToPokemon(
+      trainer,
+      bulba,
+      speciesMap.bulbasaur,
+      itemsMap.baccacedro,
+      'videogame',
+    );
+    expect(res.ok).toBe(true);
+    expect(res.updatedPokemon.currentHp).toBe(maxHp);
+    expect(res.updatedPokemon.lethalDamage).toBe(1);
+    expect(res.messageIt).toContain('Danno Letale');
+
+    // Even at full HP, Baccacedro still cures remaining lethal damage
+    const res2 = applyItemToPokemon(
+      res.updatedTrainer,
+      res.updatedPokemon,
+      speciesMap.bulbasaur,
+      itemsMap.baccacedro,
+      'videogame',
+    );
+    expect(res2.ok).toBe(true);
+    expect(res2.updatedPokemon.lethalDamage).toBe(0);
+  });
+
+  it('tags sound moves with isSound in moves.json and blocks them with Antisuono', () => {
+    expect(movesMap.granvoce?.isSound).toBe(true);
+    expect(movesMap.ronzio?.isSound).toBe(true);
+    expect(movesMap.canto?.isSound).toBe(true);
+
+    const pika = createPokemonFromSpecies(speciesMap.pikachu, 'standard', movesMap);
+    const bulba = createPokemonFromSpecies(speciesMap.bulbasaur, 'standard', movesMap);
+    bulba.abilityId = 'antisuono';
+
+    const pool = calculateDamagePool(
+      {
+        attacker: pika,
+        attackerSpecies: speciesMap.pikachu,
+        defender: bulba,
+        defenderSpecies: speciesMap.bulbasaur,
+        move: movesMap.granvoce,
+        defenseMode: 'videogame',
+      },
+      typeChart,
+    );
+    expect(pool.immune).toBe(true);
+    expect(pool.typeEffectiveness.labelIt).toContain('Antisuono');
+  });
+
+  it('deducts Will Point universally via spendMoveWillPoint for any costsWillPoint move', () => {
+    const pika = createPokemonFromSpecies(speciesMap.pikachu, 'standard', movesMap);
+    pika.currentWill = 2;
+
+    // Non-healing move with costsWillPoint: true
+    const willMove = { nameIt: 'Campo Erboso', costsWillPoint: true };
+    const r1 = spendMoveWillPoint(pika, willMove);
+    expect(r1.ok).toBe(true);
+    expect(r1.spent).toBe(true);
+    expect(r1.updatedPokemon.currentWill).toBe(1);
+
+    // Move without costsWillPoint
+    const freeRes = spendMoveWillPoint(r1.updatedPokemon, {
+      nameIt: 'Azione',
+      costsWillPoint: false,
+    });
+    expect(freeRes.ok).toBe(true);
+    expect(freeRes.spent).toBe(false);
+    expect(freeRes.updatedPokemon.currentWill).toBe(1);
+
+    // Insufficient Will Points
+    const zeroWill = { ...pika, currentWill: 0 };
+    const failRes = spendMoveWillPoint(zeroWill, willMove);
+    expect(failRes.ok).toBe(false);
+    expect(failRes.spent).toBe(false);
+    expect(failRes.noteIt).toContain('0 PV');
+  });
+
+  it('provides 1-click Master prompts for Entry / Weather / Terrain abilities (IT & EN)', () => {
+    expect(getEntryAbilityPrompt('piovischio')?.weather).toBe('rain');
+    expect(getEntryAbilityPrompt('drizzle')?.weather).toBe('rain');
+    expect(getEntryAbilityPrompt('siccita')?.weather).toBe('sunny');
+    expect(getEntryAbilityPrompt('sabbiafiume')?.weather).toBe('sandstorm');
+    expect(getEntryAbilityPrompt('scendineve')?.weather).toBe('hail');
+    expect(getEntryAbilityPrompt('elettrogenesi')?.terrain).toBe('electric');
+    expect(getEntryAbilityPrompt('erbogenesi')?.terrain).toBe('grassy');
+    expect(getEntryAbilityPrompt('nebbiogenesi')?.terrain).toBe('misty');
+    expect(getEntryAbilityPrompt('psicogenesi')?.terrain).toBe('psychic');
+    expect(getEntryAbilityPrompt('prepotenza')?.kind).toBe('intimidate');
+    expect(getEntryAbilityPrompt('intimidate')?.kind).toBe('intimidate');
+    expect(getEntryAbilityPrompt('download')?.kind).toBe('download');
+    expect(getEntryAbilityPrompt('pressione')?.kind).toBe('pressure');
+    expect(getEntryAbilityPrompt('indagine')?.kind).toBe('frisk');
+    expect(getEntryAbilityPrompt('overgrow')).toBeNull();
+  });
+});
+
+describe('alpha-1.1.S Blocco 2: Economia, Ricompense/Spese di Gruppo, Spesa Libera & Trasferimenti', () => {
+  it('handles Free Expense / Service deductions (spendFreeMoney) and presets', () => {
+    expect(FREE_EXPENSE_PRESETS.length).toBeGreaterThanOrEqual(4);
+    const trainer = normalizeTrainer({ money: 500 });
+
+    const okSpend = spendFreeMoney(trainer, 300, 'Locanda / Alloggio');
+    expect(okSpend.ok).toBe(true);
+    expect(okSpend.totalPrice).toBe(300);
+    expect(okSpend.updatedTrainer.money).toBe(200);
+    expect(okSpend.messageIt).toContain('Locanda / Alloggio');
+
+    const failInsufficient = spendFreeMoney(okSpend.updatedTrainer, 250, 'Traghetto');
+    expect(failInsufficient.ok).toBe(false);
+    expect(failInsufficient.updatedTrainer.money).toBe(200);
+
+    const failInvalid = spendFreeMoney(trainer, 0, 'Gratis');
+    expect(failInvalid.ok).toBe(false);
+  });
+
+  it('applies batch rewards and negative expenses (+₽ / -₽, +PA to active team, N× item)', () => {
+    const trainer = normalizeTrainer({
+      money: 1000,
+      inventory: { pozione: 1 },
+    });
+    const p1 = createPokemonFromSpecies(speciesMap.bulbasaur, 'rookie', movesMap);
+    const p2 = createPokemonFromSpecies(speciesMap.pikachu, 'rookie', movesMap);
+    p1.trainingPoints = 2;
+    p2.trainingPoints = 4;
+
+    const rewardRes = applyRewardToTrainerAndTeam(trainer, [p1, p2], {
+      moneyDelta: 750,
+      tpDelta: 3,
+      itemId: 'pozione',
+      itemQty: 4,
+    });
+    expect(rewardRes.updatedTrainer.money).toBe(1750);
+    expect(getInventoryCount(rewardRes.updatedTrainer, 'pozione')).toBe(5);
+    expect(rewardRes.updatedTeam[0].trainingPoints).toBe(5);
+    expect(rewardRes.updatedTeam[1].trainingPoints).toBe(7);
+
+    // Group expense clamps money at 0
+    const expenseRes = applyRewardToTrainerAndTeam(
+      rewardRes.updatedTrainer,
+      rewardRes.updatedTeam,
+      { moneyDelta: -2500 },
+    );
+    expect(expenseRes.updatedTrainer.money).toBe(0);
+    expect(expenseRes.actualMoneyDelta).toBe(-1750);
+  });
+
+  it('transfers Pokédollars and multi-quantity items between Trainers', () => {
+    const alice = normalizeTrainer({
+      name: 'Alice',
+      money: 800,
+      inventory: { 'ultra-ball': 5 },
+    });
+    const bob = normalizeTrainer({
+      name: 'Bob',
+      money: 150,
+      inventory: { 'ultra-ball': 1 },
+    });
+
+    const moneyOk = executeMoneyTransfer(alice, bob, 350);
+    expect(moneyOk.ok).toBe(true);
+    expect(moneyOk.updatedFrom.money).toBe(450);
+    expect(moneyOk.updatedTo.money).toBe(500);
+
+    const moneyFail = executeMoneyTransfer(moneyOk.updatedFrom, moneyOk.updatedTo, 900);
+    expect(moneyFail.ok).toBe(false);
+
+    const itemOk = executeItemTrade(moneyOk.updatedFrom, moneyOk.updatedTo, 'ultra-ball', 3);
+    expect(itemOk.ok).toBe(true);
+    expect(getInventoryCount(itemOk.updatedFrom, 'ultra-ball')).toBe(2);
+    expect(getInventoryCount(itemOk.updatedTo, 'ultra-ball')).toBe(4);
+  });
+});
+
+describe('alpha-1.1.S Blocco 3: SceneClock, Cattura Automatica, Promemoria Abilità & Riposo/Centro Pokémon', () => {
+  it('normalizes and advances SceneClock across scenes, day/night transitions, and new days', () => {
+    expect(normalizeSceneClock(undefined)).toEqual(DEFAULT_SCENE_CLOCK);
+    expect(
+      normalizeSceneClock({ day: -3, timeOfDay: 'night', environment: 'cave', sceneCount: 0 }),
+    ).toEqual({
+      day: 1,
+      timeOfDay: 'night',
+      environment: 'cave',
+      sceneCount: 1,
+    });
+
+    const s2 = advanceSceneClock(DEFAULT_SCENE_CLOCK, 'next-scene');
+    expect(s2.dayChanged).toBe(false);
+    expect(s2.sceneChanged).toBe(true);
+    expect(s2.nextClock).toEqual({
+      day: 1,
+      timeOfDay: 'day',
+      environment: 'open',
+      sceneCount: 2,
+    });
+
+    const toNight = advanceSceneClock(s2.nextClock, 'toggle-time');
+    expect(toNight.dayChanged).toBe(false);
+    expect(toNight.nextClock.timeOfDay).toBe('night');
+    expect(toNight.nextClock.day).toBe(1);
+    expect(toNight.nextClock.sceneCount).toBe(3);
+
+    const toDawn = advanceSceneClock(toNight.nextClock, 'toggle-time');
+    expect(toDawn.dayChanged).toBe(true);
+    expect(toDawn.nextClock.day).toBe(2);
+    expect(toDawn.nextClock.timeOfDay).toBe('day');
+    expect(toDawn.nextClock.sceneCount).toBe(4);
+
+    const nextDay = advanceSceneClock(
+      { ...toDawn.nextClock, environment: 'water' },
+      'next-day',
+    );
+    expect(nextDay.dayChanged).toBe(true);
+    expect(nextDay.nextClock).toEqual({
+      day: 3,
+      timeOfDay: 'day',
+      environment: 'water',
+      sceneCount: 5,
+    });
+  });
+
+  it('automatically derives Dusk Ball and Dive Ball flags from SceneClock while preserving Arena overrides', () => {
+    const zubat = createPokemonFromSpecies(
+      speciesMap.zubat ?? speciesMap.pidgey,
+      'starter',
+      movesMap,
+      { isWild: true },
+    );
+    const sp = speciesMap[zubat.speciesId];
+
+    // Cave during Day -> Dusk Ball gets +4 (8 dice)
+    const caveFlags = deriveCaptureFlagsFromSceneClock({
+      day: 1,
+      timeOfDay: 'day',
+      environment: 'cave',
+      sceneCount: 1,
+    });
+    expect(caveFlags).toEqual({
+      isNight: false,
+      inCave: true,
+      inWater: false,
+      hasOverride: false,
+    });
+    expect(
+      calculateCaptureParameters(zubat, sp, 'dusk-ball', caveFlags).sealDice,
+    ).toBe(8);
+
+    // Night in Open -> Dusk Ball gets +5 (9 dice)
+    const nightFlags = deriveCaptureFlagsFromSceneClock({
+      day: 1,
+      timeOfDay: 'night',
+      environment: 'open',
+      sceneCount: 2,
+    });
+    expect(
+      calculateCaptureParameters(zubat, sp, 'dusk-ball', nightFlags).sealDice,
+    ).toBe(9);
+
+    // Manual Arena override disables Night bonus even when clock is Night
+    const overriddenFlags = deriveCaptureFlagsFromSceneClock(
+      { day: 1, timeOfDay: 'night', environment: 'open', sceneCount: 2 },
+      { isNight: false },
+    );
+    expect(overriddenFlags.hasOverride).toBe(true);
+    expect(overriddenFlags.isNight).toBe(false);
+    expect(
+      calculateCaptureParameters(zubat, sp, 'dusk-ball', overriddenFlags)
+        .sealDice,
+    ).toBe(4);
+
+    // Water environment -> Dive Ball gets +4 (8 dice)
+    const waterFlags = deriveCaptureFlagsFromSceneClock({
+      day: 2,
+      timeOfDay: 'day',
+      environment: 'water',
+      sceneCount: 3,
+    });
+    expect(waterFlags.inWater).toBe(true);
+    expect(
+      calculateCaptureParameters(zubat, sp, 'dive-ball', waterFlags).sealDice,
+    ).toBe(8);
+  });
+
+  it('collects lightweight narrative ability reminders on scene and day transitions (IT & EN slugs)', () => {
+    const meowth = createPokemonFromSpecies(
+      speciesMap.meowth ?? speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    meowth.nickname = 'Meowth';
+    meowth.abilityId = 'raccolta';
+
+    const combee = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    combee.nickname = 'Ape';
+    combee.abilityId = 'mielincetta';
+
+    const slowpoke = createPokemonFromSpecies(
+      speciesMap.bulbasaur,
+      'rookie',
+      movesMap,
+    );
+    slowpoke.nickname = 'Slow';
+    slowpoke.abilityId = 'regenerator';
+
+    const roster = [
+      { ownerName: 'Alice', pokemon: meowth },
+      { ownerName: 'Bob', pokemon: combee },
+      { ownerName: 'Bob', pokemon: slowpoke },
+    ];
+
+    const sceneOnly = getNarrativeAbilityReminders(roster, 'scene');
+    expect(sceneOnly.map((r) => r.abilityNameIt)).toEqual(['Raccolta']);
+
+    const fullDay = getNarrativeAbilityReminders(roster, 'day');
+    expect(fullDay.map((r) => r.abilityNameIt)).toEqual([
+      'Raccolta',
+      'Mielincetta',
+      'Rigenergia',
+    ]);
+  });
+
+  it('executes Pokémon Center full medical heal vs Camp Rest optional ration consumption', () => {
+    const trainer = normalizeTrainer({
+      name: 'Ash',
+      currentHp: 2,
+      currentWill: 1,
+      megaCharges: 3,
+      inventory: { 'cibo-pokemon': 1 },
+      statuses: [{ id: 'poison', roundsElapsed: 1, treatmentSuccesses: 0 }],
+    });
+    const p1 = createPokemonFromSpecies(speciesMap.bulbasaur, 'rookie', movesMap);
+    const p2 = createPokemonFromSpecies(speciesMap.pikachu, 'rookie', movesMap);
+    p1.currentHp = 1;
+    p1.currentWill = 0;
+    p1.lethalDamage = 3;
+    p1.statuses = [{ id: 'burn1', roundsElapsed: 0, treatmentSuccesses: 0 }];
+    p2.currentHp = 2;
+    p2.lethalDamage = 4;
+
+    // Camp rest without consuming food leaves food untouched and reduces lethalDamage by 2
+    const campNoFood = runPartyRest(
+      trainer,
+      [p1, p2],
+      speciesMap,
+      'videogame',
+      { mode: 'camp', consumeFood: false },
+    );
+    expect(campNoFood.foodConsumed).toBe(0);
+    expect(getInventoryCount(campNoFood.updatedTrainer, 'cibo-pokemon')).toBe(1);
+    expect(campNoFood.updatedTeam[0].lethalDamage).toBe(1);
+    expect(campNoFood.updatedTeam[1].lethalDamage).toBe(2);
+    expect(campNoFood.updatedTrainer.megaCharges).toBe(10);
+
+    // Pokémon Center rest heals everything, clears lethalDamage to 0, and consumes 0 food
+    const pokeCenter = runPokemonCenterRest(
+      trainer,
+      [p1, p2],
+      speciesMap,
+      'videogame',
+    );
+    expect(pokeCenter.foodConsumed).toBe(0);
+    expect(getInventoryCount(pokeCenter.updatedTrainer, 'cibo-pokemon')).toBe(1);
+    expect(pokeCenter.updatedTeam[0].lethalDamage).toBe(0);
+    expect(pokeCenter.updatedTeam[1].lethalDamage).toBe(0);
+    expect(pokeCenter.updatedTeam[0].statuses).toEqual([]);
+    expect(pokeCenter.updatedTrainer.statuses).toEqual([]);
+    expect(pokeCenter.updatedTrainer.megaCharges).toBe(10);
+  });
+});
+
+describe('alpha-1.1.S Blocco 4: Tiro Contrapposto, Cheat-Sheet & 3 Micro-Generatori del Master', () => {
+  it('resolves opposed skill checks (Challenger A vs Challenger B) with net margin, winner, and ties', () => {
+    // Custom pool A wins by +2 net margin
+    const winA = resolveOpposedSkillCheck(
+      {
+        sideA: { name: 'Ash', dicePool: 4, bonusSuccesses: 1 },
+        sideB: { name: 'Guardia', dicePool: 3 },
+        contextLabel: 'Braccio di ferro',
+      },
+      seqRng([6, 5, 2, 1, 6, 1, 2]),
+    );
+    expect(winA.contenderA.netSuccesses).toBe(3); // 2 rolled + 1 bonus
+    expect(winA.contenderB.netSuccesses).toBe(1);
+    expect(winA.winner).toBe('A');
+    expect(winA.winnerName).toBe('Ash');
+    expect(winA.netMargin).toBe(2);
+    expect(winA.summaryText).toContain('[Braccio di ferro]');
+    expect(winA.summaryText).toContain('Vince Ash (+2 successi netti)');
+
+    // Tie case (margin 0)
+    const tie = resolveOpposedSkillCheck(
+      {
+        sideA: { name: 'Pikachu', dicePool: 2 },
+        sideB: { name: 'Rattata', dicePool: 2 },
+      },
+      seqRng([6, 1, 5, 2]),
+    );
+    expect(tie.winner).toBe('tie');
+    expect(tie.winnerName).toBeNull();
+    expect(tie.netMargin).toBe(0);
+    expect(tie.summaryText).toContain('Pareggio');
+
+    // compareSkillCheckResults between Trainer and Pokémon skill checks
+    const tr = normalizeTrainer({
+      name: 'Misty',
+      insight: 3,
+      skills: { alert: 2 },
+    });
+    const pkmn = createPokemonFromSpecies(
+      speciesMap.pikachu,
+      'rookie',
+      movesMap,
+    );
+    pkmn.attributes.dexterity = 3;
+    pkmn.skills.stealth = 2;
+    const checkA = rollTrainerSkillCheck(
+      { trainer: tr, attribute: 'insight', skill: 'alert' },
+      seqRng([2, 2, 2, 2, 6]),
+    );
+    const checkB = rollPokemonSkillCheck(
+      {
+        pokemon: pkmn,
+        species: speciesMap.pikachu,
+        defenseMode: 'videogame',
+        attribute: 'dexterity',
+        skill: 'stealth',
+      },
+      seqRng([6, 5, 4, 2, 1]),
+    );
+    const compared = compareSkillCheckResults(
+      checkA,
+      checkB,
+      'Furtività vs Allerta',
+    );
+    expect(compared.winner).toBe('B');
+    expect(compared.winnerName).toBe(pkmn.nickname);
+    expect(compared.netMargin).toBe(2);
+  });
+
+  it('exposes Corebook 3.0 Cheat-Sheet tables and generates NPC profiles, travel complications, and rank-scaled loot', () => {
+    expect(MASTER_CHEAT_SHEET.difficulties.length).toBeGreaterThanOrEqual(5);
+    expect(MASTER_CHEAT_SHEET.painPenalties.length).toBe(4);
+    expect(MASTER_CHEAT_SHEET.statusEffects.length).toBeGreaterThanOrEqual(5);
+
+    const npc = generateQuickNpcProfile('leader', () => 0.35);
+    expect(npc.category).toBe('leader');
+    expect(npc.fullName.split(' ').length).toBeGreaterThanOrEqual(2);
+    expect(npc.roleIt.length).toBeGreaterThan(3);
+    expect(npc.summaryIt).toContain(npc.fullName);
+
+    const caveEvent = generateTravelComplication('cave', () => 0.8);
+    expect(['cave', 'any']).toContain(caveEvent.environment);
+    expect(caveEvent.difficulty).toBeGreaterThanOrEqual(1);
+    expect(caveEvent.summaryIt).toContain(caveEvent.titleIt);
+
+    const items = itemsData as ItemData[];
+    const starterLoot = generateQuickLootForRank('starter', items, () => 0.5);
+    const masterLoot = generateQuickLootForRank('master', items, () => 0.5);
+    expect(starterLoot.money).toBeGreaterThanOrEqual(150);
+    expect(starterLoot.money).toBeLessThanOrEqual(350);
+    expect(masterLoot.money).toBeGreaterThan(starterLoot.money);
+    expect(masterLoot.itemQty).toBeGreaterThanOrEqual(1);
+    expect(masterLoot.summaryIt).toContain(masterLoot.itemNameIt);
+  });
+});
+
+
+
+
 
 
 

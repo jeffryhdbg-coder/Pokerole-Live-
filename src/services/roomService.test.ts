@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import pokedexData from '../../public/data/pokedex.json';
+import { DEFAULT_SCENE_CLOCK } from '../engine';
 import {
+  applyGroupRestInRoomDoc,
+  applyGroupRewardInRoomDoc,
+  applyItemTransferInRoomDoc,
+  applyMoneyTransferInRoomDoc,
   applyPokemonPatchInRoomDoc,
   buildRoomCombatants,
   createEmptyLiveBattle,
@@ -16,7 +22,11 @@ import {
 import { buildFreshRoomDocument, findExistingPlayerEntry } from './roomService';
 import { selectPersistedState, useGameStore } from '../store/useGameStore';
 import { useRoomStore } from '../store/useRoomStore';
-import type { PokemonInstance } from '../types';
+import type { PokemonInstance, PokemonSpecies } from '../types';
+
+const speciesMap = Object.fromEntries(
+  (pokedexData as PokemonSpecies[]).map((s) => [s.id, s]),
+) as Record<string, PokemonSpecies>;
 
 function makeDummyPokemon(
   instanceId: string,
@@ -372,5 +382,226 @@ describe('Live Room Helpers & Conflict-Free Sync', () => {
     expect(bf?.defenderHazards).toEqual(['stealth-rock']);
     useGameStore.getState().resetToDefaults();
   });
+
+  it('distributes Master group rewards/expenses (₽, +PA, N× item) to selected Live Room players cleanly', () => {
+    const doc = makeTestRoomDoc();
+    doc.players.plr_alice.money = 1200;
+    doc.players.plr_alice.inventory = { 'poke-ball': 2 };
+    doc.players.plr_bob.money = 300;
+
+    let seq = 0;
+    const rewardPatch = applyGroupRewardInRoomDoc(
+      doc,
+      ['plr_alice', 'plr_bob'],
+      { moneyDelta: 500, tpDelta: 2, itemId: 'poke-ball', itemQty: 3 },
+      () => `patch_grp_${++seq}`,
+      3000,
+    );
+
+    expect(rewardPatch.affectedCount).toBe(2);
+    expect(rewardPatch.affectedNames).toEqual(['Alice', 'Bob']);
+    expect(rewardPatch.updatedEntries.plr_alice.money).toBe(1700);
+    expect(rewardPatch.updatedEntries.plr_alice.inventory?.['poke-ball']).toBe(5);
+    expect(rewardPatch.updatedEntries.plr_alice.team[0].trainingPoints).toBe(2);
+    expect(rewardPatch.updatedEntries.plr_bob.money).toBe(800);
+    expect(rewardPatch.updatedEntries.plr_bob.inventory?.['poke-ball']).toBe(3);
+    expect(rewardPatch.updatedEntries.plr_bob.team[0].trainingPoints).toBe(2);
+    // Master was not selected -> untouched
+    expect(rewardPatch.updatedEntries.plr_master).toBeUndefined();
+
+    // Negative group expense (e.g. ferry/inn fee) clamps at 0
+    const expensePatch = applyGroupRewardInRoomDoc(
+      doc,
+      ['plr_bob'],
+      { moneyDelta: -600 },
+      () => 'patch_exp_1',
+      3005,
+    );
+    expect(expensePatch.updatedEntries.plr_bob.money).toBe(0);
+  });
+
+  it('validates and builds Live Room Pokédollar and multi-quantity item transfer patches', () => {
+    const doc = makeTestRoomDoc();
+    doc.players.plr_alice.money = 900;
+    doc.players.plr_alice.inventory = { pozione: 4 };
+    doc.players.plr_bob.money = 100;
+    doc.players.plr_bob.inventory = { pozione: 1 };
+
+    const moneyOk = applyMoneyTransferInRoomDoc(
+      doc,
+      'plr_alice',
+      'plr_bob',
+      250,
+      'patch_m1',
+      4000,
+    );
+    expect(moneyOk.ok).toBe(true);
+    expect(moneyOk.fromNextMoney).toBe(650);
+    expect(moneyOk.toNextMoney).toBe(350);
+    expect(moneyOk.firestoreFields?.['players.plr_alice.money']).toBe(650);
+    expect(moneyOk.firestoreFields?.['players.plr_bob.money']).toBe(350);
+
+    const moneyTooMuch = applyMoneyTransferInRoomDoc(
+      doc,
+      'plr_bob',
+      'plr_alice',
+      500,
+    );
+    expect(moneyTooMuch.ok).toBe(false);
+
+    const itemOk = applyItemTransferInRoomDoc(
+      doc,
+      'plr_alice',
+      'plr_bob',
+      'pozione',
+      4,
+      'patch_i1',
+      4001,
+    );
+    expect(itemOk.ok).toBe(true);
+    expect(itemOk.fromNextInv?.pozione).toBeUndefined();
+    expect(itemOk.toNextInv?.pozione).toBe(5);
+
+    const itemFail = applyItemTransferInRoomDoc(
+      doc,
+      'plr_alice',
+      'plr_bob',
+      'pozione',
+      10,
+    );
+    expect(itemFail.ok).toBe(false);
+  });
+
+  it('applies Master group rewards/expenses in offline local mode via useGameStore', () => {
+    useGameStore.getState().resetToDefaults();
+    const beforeMoney = useGameStore.getState().trainer.money;
+    const beforeTp = useGameStore.getState().team[0].trainingPoints;
+
+    useGameStore.getState().applyLocalGroupReward({
+      moneyDelta: 400,
+      tpDelta: 2,
+      itemId: 'superpozione',
+      itemQty: 3,
+    });
+
+    const after = useGameStore.getState();
+    expect(after.trainer.money).toBe(beforeMoney + 400);
+    expect(after.trainer.inventory?.superpozione).toBe(3);
+    expect(after.team[0].trainingPoints).toBe(beforeTp + 2);
+    useGameStore.getState().resetToDefaults();
+  });
+
+  it('initializes and persists SceneClock in RoomDocument and local export/import JSON', () => {
+    const freshRoom = buildFreshRoomDocument({
+      roomCode: 'PIKA-9911',
+      hostId: 'host-1',
+      trainerName: 'Oak',
+      trainerRank: 'master',
+      defenseMode: 'videogame',
+      patchId: 'p1',
+      now: 5000,
+    });
+    expect(freshRoom.sceneClock).toEqual(DEFAULT_SCENE_CLOCK);
+
+    useGameStore.getState().resetToDefaults();
+    useGameStore.getState().updateSceneClock({
+      day: 4,
+      timeOfDay: 'night',
+      environment: 'cave',
+      sceneCount: 9,
+    });
+    expect(useGameStore.getState().sceneClock).toEqual({
+      day: 4,
+      timeOfDay: 'night',
+      environment: 'cave',
+      sceneCount: 9,
+    });
+
+    const exported = useGameStore.getState().exportStateJson();
+    useGameStore.getState().resetToDefaults();
+    expect(useGameStore.getState().sceneClock).toEqual(DEFAULT_SCENE_CLOCK);
+
+    const imported = useGameStore.getState().importStateJson(exported);
+    expect(imported.ok).toBe(true);
+    expect(useGameStore.getState().sceneClock).toEqual({
+      day: 4,
+      timeOfDay: 'night',
+      environment: 'cave',
+      sceneCount: 9,
+    });
+    useGameStore.getState().resetToDefaults();
+  });
+
+  it('applies Master Group Rest (Camp with optional rations & Pokémon Center) across Live Room and local store', () => {
+    const doc = makeTestRoomDoc();
+    doc.players.plr_alice.megaCharges = 2;
+    doc.players.plr_alice.inventory = { 'cibo-pokemon': 2 };
+    doc.players.plr_alice.team[0] = {
+      ...doc.players.plr_alice.team[0],
+      currentHp: 1,
+      currentWill: 1,
+      lethalDamage: 3,
+      statuses: [{ id: 'poison', roundsElapsed: 1, treatmentSuccesses: 0 }],
+    };
+    doc.players.plr_bob.megaCharges = 4;
+    doc.players.plr_bob.team[0] = {
+      ...doc.players.plr_bob.team[0],
+      currentHp: 2,
+      lethalDamage: 4,
+    };
+
+    // 1) Camp rest with ration consumption on Alice & Bob
+    let seq = 0;
+    const campPatch = applyGroupRestInRoomDoc(
+      doc,
+      ['plr_alice', 'plr_bob'],
+      speciesMap,
+      'videogame',
+      { mode: 'camp', consumeFood: true },
+      () => `patch_rest_${++seq}`,
+      6000,
+    );
+    expect(campPatch.affectedCount).toBe(2);
+    expect(campPatch.totalFoodConsumed).toBe(1);
+    expect(campPatch.updatedEntries.plr_alice.inventory?.['cibo-pokemon']).toBe(1);
+    expect(campPatch.updatedEntries.plr_alice.megaCharges).toBe(10);
+    expect(campPatch.updatedEntries.plr_alice.team[0].statuses).toEqual([]);
+    expect(campPatch.updatedEntries.plr_alice.team[0].lethalDamage).toBe(1);
+    expect(campPatch.updatedEntries.plr_bob.team[0].lethalDamage).toBe(2);
+    expect(campPatch.updatedEntries.plr_master).toBeUndefined();
+
+    // 2) Pokémon Center full medical heal clears all lethalDamage without consuming rations
+    const pcPatch = applyGroupRestInRoomDoc(
+      doc,
+      ['plr_alice', 'plr_bob'],
+      speciesMap,
+      'videogame',
+      { mode: 'pokecenter' },
+      () => `patch_pc_${++seq}`,
+      6005,
+    );
+    expect(pcPatch.totalFoodConsumed).toBe(0);
+    expect(pcPatch.updatedEntries.plr_alice.inventory?.['cibo-pokemon']).toBe(2);
+    expect(pcPatch.updatedEntries.plr_alice.team[0].lethalDamage).toBe(0);
+    expect(pcPatch.updatedEntries.plr_bob.team[0].lethalDamage).toBe(0);
+
+    // 3) Local mode Group Rest via useGameStore.applyLocalPartyRest
+    useGameStore.getState().resetToDefaults();
+    const firstId = useGameStore.getState().team[0].instanceId;
+    useGameStore.getState().updatePokemon(firstId, (p) => ({
+      ...p,
+      currentHp: 1,
+      lethalDamage: 3,
+    }));
+    const localRes = useGameStore
+      .getState()
+      .applyLocalPartyRest(speciesMap, { mode: 'pokecenter' });
+    expect(localRes.foodConsumed).toBe(0);
+    expect(useGameStore.getState().team[0].lethalDamage).toBe(0);
+    expect(useGameStore.getState().team[0].currentHp).toBeGreaterThan(1);
+    useGameStore.getState().resetToDefaults();
+  });
 });
+
+
 

@@ -1,13 +1,19 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { executePokemonSwap } from '../engine';
+import {
+  executePokemonSwap,
+  normalizeSceneClock,
+  type GroupRewardPayload,
+} from '../engine';
 import type {
   CombatLogEntry,
   DefenseRuleMode,
   DetailedStatModifiers,
+  GroupRestMode,
   NpcTrainer,
   PokemonInstance,
   PokemonSpecies,
+  SceneClock,
   StatModifiers,
   WeatherId,
 } from '../types';
@@ -28,13 +34,17 @@ import {
   applyRoomMoveStatChangeTransaction,
   createLiveRoom,
   formatFirestoreError,
+  grantRoomGroupRewardTransaction,
   joinLiveRoom,
   leaveLiveRoom,
   mutateRoomWildRosterTransaction,
   patchRoomPokemonTransaction,
+  runRoomGroupRestTransaction,
   sendWildToRoomArenaTransaction,
   subscribeToRoom,
   syncPlayerEntry,
+  transferRoomItemTransaction,
+  transferRoomMoneyTransaction,
   updateRoomFields,
 } from '../services/roomService';
 
@@ -116,6 +126,7 @@ interface RoomStoreState {
   advanceRoomRound: () => Promise<void>;
   resetRoomEncounter: () => Promise<void>;
   setRoomWeather: (weather: WeatherId) => Promise<void>;
+  setRoomSceneClock: (patch: Partial<SceneClock>) => Promise<void>;
   updateRoomBattlefield: (
     patch: Partial<import('../types').BattlefieldState>,
   ) => Promise<void>;
@@ -137,6 +148,19 @@ interface RoomStoreState {
     targetPlayerId: string,
     reward: { moneyDelta?: number; itemId?: string; itemQty?: number },
   ) => Promise<void>;
+  grantRoomGroupReward: (
+    targetPlayerIds: string[],
+    reward: GroupRewardPayload,
+  ) => Promise<{ affectedCount: number; affectedNames: string[] }>;
+  runRoomGroupRest: (
+    targetPlayerIds: string[],
+    speciesMap: Record<string, PokemonSpecies>,
+    options?: { mode?: GroupRestMode; consumeFood?: boolean },
+  ) => Promise<{
+    affectedCount: number;
+    affectedNames: string[];
+    totalFoodConsumed: number;
+  }>;
   saveRoomNpcTrainer: (npc: NpcTrainer) => Promise<void>;
   removeRoomNpcTrainer: (npcId: string) => Promise<void>;
   tradeRoomItem: (
@@ -144,6 +168,11 @@ interface RoomStoreState {
     toPlayerId: string,
     itemId: string,
     qty?: number,
+  ) => Promise<{ ok: boolean; errorIt?: string }>;
+  tradeRoomMoney: (
+    fromPlayerId: string,
+    toPlayerId: string,
+    amount: number,
   ) => Promise<{ ok: boolean; errorIt?: string }>;
   tradeRoomPokemon: (
     playerAId: string,
@@ -219,7 +248,9 @@ function attachRoomListeners(
               selectedTeamId: hasSelected
                 ? localState.selectedTeamId
                 : (remoteSelf.team[0]?.instanceId ?? null),
-              ...(remoteSelf.money !== undefined || remoteSelf.inventory !== undefined
+              ...(remoteSelf.money !== undefined ||
+              remoteSelf.inventory !== undefined ||
+              remoteSelf.megaCharges !== undefined
                 ? {
                     trainer: {
                       ...localState.trainer,
@@ -228,6 +259,9 @@ function attachRoomListeners(
                         : {}),
                       ...(remoteSelf.inventory !== undefined
                         ? { inventory: remoteSelf.inventory }
+                        : {}),
+                      ...(remoteSelf.megaCharges !== undefined
+                        ? { megaCharges: remoteSelf.megaCharges }
                         : {}),
                     },
                   }
@@ -266,7 +300,10 @@ function attachRoomListeners(
     const teamChanged = state.team !== prevState.team;
     const trainerChanged =
       state.trainer.name !== prevState.trainer.name ||
-      state.trainer.rank !== prevState.trainer.rank;
+      state.trainer.rank !== prevState.trainer.rank ||
+      state.trainer.money !== prevState.trainer.money ||
+      state.trainer.inventory !== prevState.trainer.inventory ||
+      state.trainer.megaCharges !== prevState.trainer.megaCharges;
     if (!teamChanged && !trainerChanged) return;
 
     if (syncDebounceTimer !== null) {
@@ -298,6 +335,9 @@ function attachRoomListeners(
         trainerRank: freshGame.trainer.rank,
         role: roomState.role ?? 'player',
         team: freshGame.team,
+        money: freshGame.trainer.money,
+        inventory: freshGame.trainer.inventory,
+        megaCharges: freshGame.trainer.megaCharges,
         joinedAt: existingJoinedAt,
         updatedAt: now,
         lastPatchId: patchId,
@@ -442,6 +482,9 @@ export const useRoomStore = create<RoomStoreState>()(
             team: self?.team ?? [],
             trainerName: self?.trainerName ?? localTrainer.name,
             trainerRank: self?.trainerRank ?? localTrainer.rank,
+            money: self?.money,
+            inventory: self?.inventory,
+            megaCharges: self?.megaCharges,
           });
 
           set({
@@ -489,6 +532,9 @@ export const useRoomStore = create<RoomStoreState>()(
             trainerRank: fresh.trainer.rank,
             role: roomState.role ?? 'player',
             team: fresh.team,
+            money: fresh.trainer.money,
+            inventory: fresh.trainer.inventory,
+            megaCharges: fresh.trainer.megaCharges,
             joinedAt: prev?.joinedAt ?? Date.now(),
             updatedAt: Date.now(),
             lastPatchId: generatePatchId(),
@@ -753,6 +799,14 @@ export const useRoomStore = create<RoomStoreState>()(
         });
       },
 
+      setRoomSceneClock: async (patch) => {
+        await runRoomMutation(get, set, async (roomCode) => {
+          const cur = normalizeSceneClock(get().roomDoc?.sceneClock);
+          const nextClock = normalizeSceneClock({ ...cur, ...patch });
+          await updateRoomFields(roomCode, { sceneClock: nextClock });
+        });
+      },
+
       updateRoomBattlefield: async (patch) => {
         await runRoomMutation(get, set, async (roomCode) => {
           const prev = get().roomDoc?.arena.battlefield ?? {
@@ -862,29 +916,61 @@ export const useRoomStore = create<RoomStoreState>()(
       },
 
       grantRoomPlayerReward: async (targetPlayerId, reward) => {
-        await runRoomMutation(get, set, async (roomCode) => {
-          const doc = get().roomDoc;
-          const target = doc?.players?.[targetPlayerId];
-          if (!target) return;
-          const nextMoney = Math.max(
-            0,
-            (target.money ?? 2000) + (reward.moneyDelta ?? 0),
+        await get().grantRoomGroupReward([targetPlayerId], reward);
+      },
+
+      grantRoomGroupReward: async (targetPlayerIds, reward) => {
+        const state = get();
+        if (!state.roomCode || targetPlayerIds.length === 0) {
+          return { affectedCount: 0, affectedNames: [] };
+        }
+        try {
+          const res = await grantRoomGroupRewardTransaction(
+            state.roomCode,
+            targetPlayerIds,
+            reward,
           );
-          const nextInv: Record<string, number> = {
-            ...(target.inventory ?? {}),
-          };
-          if (reward.itemId) {
-            const qty = Math.max(1, reward.itemQty ?? 1);
-            nextInv[reward.itemId] = (nextInv[reward.itemId] ?? 0) + qty;
+          if (get().errorMessage) {
+            set({ errorMessage: null });
           }
-          const nextPatchId = generatePatchId();
-          await updateRoomFields(roomCode, {
-            [`players.${targetPlayerId}.money`]: nextMoney,
-            [`players.${targetPlayerId}.inventory`]: nextInv,
-            [`players.${targetPlayerId}.updatedAt`]: Date.now(),
-            [`players.${targetPlayerId}.lastPatchId`]: nextPatchId,
-          });
-        });
+          return res;
+        } catch (err) {
+          set({ errorMessage: formatFirestoreError(err) });
+          return { affectedCount: 0, affectedNames: [] };
+        }
+      },
+
+      runRoomGroupRest: async (targetPlayerIds, speciesMap, options) => {
+        const state = get();
+        if (!state.roomCode || targetPlayerIds.length === 0) {
+          return {
+            affectedCount: 0,
+            affectedNames: [],
+            totalFoodConsumed: 0,
+          };
+        }
+        try {
+          const defenseMode =
+            state.roomDoc?.defenseMode ?? useGameStore.getState().defenseMode;
+          const res = await runRoomGroupRestTransaction(
+            state.roomCode,
+            targetPlayerIds,
+            speciesMap,
+            defenseMode,
+            options,
+          );
+          if (get().errorMessage) {
+            set({ errorMessage: null });
+          }
+          return res;
+        } catch (err) {
+          set({ errorMessage: formatFirestoreError(err) });
+          return {
+            affectedCount: 0,
+            affectedNames: [],
+            totalFoodConsumed: 0,
+          };
+        }
       },
 
       saveRoomNpcTrainer: async (npc) => {
@@ -908,37 +994,50 @@ export const useRoomStore = create<RoomStoreState>()(
       },
 
       tradeRoomItem: async (fromPlayerId, toPlayerId, itemId, qty = 1) => {
-        const doc = get().roomDoc;
-        const fromP = doc?.players?.[fromPlayerId];
-        const toP = doc?.players?.[toPlayerId];
-        if (!doc || !fromP || !toP || fromPlayerId === toPlayerId) {
-          return { ok: false, errorIt: 'Seleziona due partecipanti diversi.' };
+        const state = get();
+        if (!state.roomCode) {
+          return { ok: false, errorIt: 'Non connesso a una Stanza Live.' };
         }
-        const safeQty = Math.max(1, Math.floor(qty));
-        const fromInv = { ...(fromP.inventory ?? {}) };
-        const owned = fromInv[itemId] ?? 0;
-        if (owned < safeQty) {
-          return {
-            ok: false,
-            errorIt: `${fromP.trainerName} non possiede abbastanza unità (disp.: ${owned}).`,
-          };
+        try {
+          const res = await transferRoomItemTransaction(
+            state.roomCode,
+            fromPlayerId,
+            toPlayerId,
+            itemId,
+            qty,
+          );
+          if (res.ok && get().errorMessage) {
+            set({ errorMessage: null });
+          }
+          return { ok: res.ok, errorIt: res.errorIt };
+        } catch (err) {
+          const msg = formatFirestoreError(err);
+          set({ errorMessage: msg });
+          return { ok: false, errorIt: msg };
         }
-        fromInv[itemId] = owned - safeQty;
-        if (fromInv[itemId] <= 0) delete fromInv[itemId];
-        const toInv = { ...(toP.inventory ?? {}) };
-        toInv[itemId] = (toInv[itemId] ?? 0) + safeQty;
-        const patchId = generatePatchId();
-        await runRoomMutation(get, set, async (roomCode) => {
-          await updateRoomFields(roomCode, {
-            [`players.${fromPlayerId}.inventory`]: fromInv,
-            [`players.${fromPlayerId}.updatedAt`]: Date.now(),
-            [`players.${fromPlayerId}.lastPatchId`]: patchId,
-            [`players.${toPlayerId}.inventory`]: toInv,
-            [`players.${toPlayerId}.updatedAt`]: Date.now(),
-            [`players.${toPlayerId}.lastPatchId`]: patchId,
-          });
-        });
-        return { ok: true };
+      },
+
+      tradeRoomMoney: async (fromPlayerId, toPlayerId, amount) => {
+        const state = get();
+        if (!state.roomCode) {
+          return { ok: false, errorIt: 'Non connesso a una Stanza Live.' };
+        }
+        try {
+          const res = await transferRoomMoneyTransaction(
+            state.roomCode,
+            fromPlayerId,
+            toPlayerId,
+            amount,
+          );
+          if (res.ok && get().errorMessage) {
+            set({ errorMessage: null });
+          }
+          return { ok: res.ok, errorIt: res.errorIt };
+        } catch (err) {
+          const msg = formatFirestoreError(err);
+          set({ errorMessage: msg });
+          return { ok: false, errorIt: msg };
+        }
       },
 
       tradeRoomPokemon: async (

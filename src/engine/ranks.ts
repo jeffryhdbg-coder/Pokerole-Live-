@@ -1,3 +1,4 @@
+import { hasAbility } from './abilities';
 import { getHeldItemEffect } from './heldItems';
 import type {
   DefenseRuleMode,
@@ -310,7 +311,7 @@ export function getEffectivePhysicalAttribute(
   let itemMod = 0;
   if (attr === 'strength') {
     const hasStatusAilment = pokemon.statuses.some((s) => s.id !== 'confusion');
-    if (pokemon.abilityId === 'guts' && hasStatusAilment) {
+    if (hasAbility(pokemon.abilityId, 'guts') && hasStatusAilment) {
       abilityBonus += 2;
     }
     moveMod = modifiers?.strength ?? 0;
