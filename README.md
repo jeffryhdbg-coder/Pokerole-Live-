@@ -1,6 +1,6 @@
 # Pokérole Live (`Pokerole-Live-`)
 
-Web app statica per gestire e automatizzare sessioni del gioco di ruolo **Pokérole 3.0** (basata sul *Corebook ITA v3.0*), sia in modalità locale/offline che in multiplayer in tempo reale.
+Web app statica per gestire e automatizzare sessioni del gioco di ruolo **Pokérole 3.0** (basata sul *Corebook ITA v3.0*), riducendo al minimo calcoli e burocrazia sia in modalità locale/offline che in multiplayer in tempo reale.
 
 - **App Live:** https://jeffryhdbg-coder.github.io/Pokerole-Live-/
 - **Repository GitHub:** https://github.com/jeffryhdbg-coder/Pokerole-Live-
@@ -11,31 +11,33 @@ Web app statica per gestire e automatizzare sessioni del gioco di ruolo **Pokér
 
 ### 1. Dataset ufficiale Pokérole 3.0
 - **1.239 Pokémon** (incluse Mega, Gigamax e forme regionali) con PS Base, limiti statistiche, Abilità e learnset per Rango.
-- **852 Mosse** (Fisiche, Speciali, Supporto) con potenza, precisione, tag e Dadi Opportunità.
-- **314 Abilità**, **25 Nature ufficiali italiane**, **tabella completa dei 18 Tipi** e tutti gli **8 Ranghi** (*Iniziale → Campione*).
+- **852 Mosse** (Fisiche, Speciali, Supporto, incluse 33 mosse sonore con flag `isSound` e costi in Volontà) con potenza, precisione, tag e Dadi Opportunità.
+- **314 Abilità** (con normalizzazione completa degli slug italiani e inglesi), **25 Nature ufficiali italiane**, **tabella completa dei 18 Tipi** e tutti gli **8 Ranghi** (*Iniziale → Campione*).
 
 ### 2. Squadra, Box/PC & Progressione
 - Gestione della squadra (fino a 6 Pokémon) con sprite ufficiali e riserve nel **Box / PC**.
 - Doppia interfaccia selezionabile in qualsiasi momento:
   - **Giocatore:** scheda riepilogativa pulita (*Statistiche* e *Mosse*) con modalità *Modifica / Level Up* dedicata.
   - **Master:** vista tattica completa sempre accessibile.
-- **Level Up di Rango in 1 clic**, **Evoluzione** interattiva, **Superare i Limiti** e **Riallenamento**.
+- **Level Up di Rango in 1 clic**, **Evoluzione** interattiva, **Superare i Limiti**, **Riallenamento**, **Sessione di Allenamento**, **Riposo / Accampamento** e **Pensione Pokémon**.
 
-### 3. Scheda Allenatore, Zaino & Pokémarket
-- Scheda Allenatore completa: Attributi Fisici e Sociali, 16 Abilità ufficiali + Extra, PS/PV/stati con riposo, Medaglie, Traguardi e prove/tiri fuori combattimento.
-- **Zaino & Pokémarket:** catalogo oggetti (`items.json`), acquisto e vendita al 50%, cure/stati/revitalizzanti e **Strumenti Tenuti** attivi in lotta.
+### 3. Scheda Allenatore, Zaino, Pokémarket & Prove
+- Scheda Allenatore completa: Attributi Fisici e Sociali, 16 Abilità ufficiali + Extra, PS/PV/stati con riposo, Medaglie, Traguardi e prove/tiri fuori combattimento (inclusa modalità **Tiro Contrapposto A vs B** con calcolo automatico di successi netti e vincitore).
+- **Zaino & Pokémarket:** catalogo oggetti (`items.json`), acquisto, vendita al 50%, **Spesa Libera / Servizio** con preset rapidi, cure/stati/revitalizzanti (incluse cure dei danni letali) e **Strumenti Tenuti** attivi in lotta (*Assorbisfera*, *Bitorzolelmo*, *Baccacedro*, ecc.).
 
-### 4. Arena di Combattimento & Cattura
+### 4. Arena di Combattimento, Trasformazioni & Cattura
 - **Arena Giocatore** a 3 fasce ispirata ai videogiochi Pokémon (*Campo*, *Box di Dialogo RPG*, menu *LOTTA / CATTURA / SQUADRA / AZIONI*) e **Arena Master** completa.
-- Calcolo automatico di **Precisione**, **Schivata / Contrasto**, **Danno** (STAB, Efficacia Tipo, Critici, regola dei 0 successi), **Iniziativa**, **Dadi Opportunità** e **Penalità da Dolore** con spesa PV.
-- Gestione di stati alterati, modificatori non cumulabili, meteo completo, campi, barriere, trappole d'ingresso, multi-colpo, mosse a 2 turni/ricarica, trasformazioni in lotta e Manovre Neutrali.
-- **Cattura** collegata allo Zaino e al tiro di Lancio con tutte le Poké Ball e condizioni ambientali.
+- Calcolo automatico di **Precisione**, **Schivata / Contrasto**, **Danno** (STAB, Efficacia Tipo, Critici, regola dei 0 successi), **Iniziativa**, **Dadi Opportunità**, **Penalità da Dolore** con spesa PV e **Manovre Neutrali**.
+- **Trasformazioni in lotta:** Megaevoluzione, Dynamax / Gigamax, Teracristallizzazione, Mosse Z e Morfosintonia.
+- Gestione di stati alterati, modificatori non cumulabili, meteo completo, campi, barriere, trappole d'ingresso, lotte multiple/Orde e **attivazione guidata 1-clic del Master** per abilità d'ingresso, meteo e campo.
+- **Cattura** collegata allo Zaino, al tiro di Lancio e allo **Stato Scena / Ambiente** (con collegamento automatico a *Scuro Ball* e *Sub Ball*).
 
-### 5. Pannello Master & Stanze Live
-- Generatore di Pokémon selvatici e gestione **Allenatori PNG / Capipalestra**.
-- **Tracker Iniziativa** multi-combattente, controllo visibilità dei dettagli nemici ai giocatori e assegnazione live di PA, Pokédollari, oggetti e cure.
-- **Stanze Live** su **Firebase Firestore** con codice stanza (es. `PIKA-4821`) per sincronizzare in tempo reale Arena, squadre, selvatici e log tra Master e giocatori.
-- Salvataggio automatico su `localStorage` ed **Esporta / Importa JSON** per backup e condivisione.
+### 5. Pannello Master, Tempo di Scena & Stanze Live
+- Generatore di Pokémon selvatici (con 8 Habitat e Orde) e gestione **Allenatori PNG / Capipalestra**.
+- **Ricompense & Spese di Gruppo** in 1 clic (`₽`, `+PA`, `N×` oggetti) e **trasferimenti rapidi** di `₽` e oggetti tra partecipanti.
+- **Stato Scena & Tempo Condiviso** (Giorno, Giorno/Notte, Ambiente) con promemoria per abilità narrative/giornaliere e **Riposo / Centro Pokémon di Gruppo** in 1 clic.
+- **Toolkit Rapido Master:** Cheat-Sheet del Corebook in 1 clic, micro-generatori al volo (*Nome PNG*, *Imprevisto di Viaggio*, *Bottino per Rango*), **Tracker Iniziativa** multi-combattente e **Tiri Segreti**.
+- **Stanze Live** su **Firebase Firestore** con codice stanza (es. `PIKA-4821`) per sincronizzare in tempo reale Arena, squadre, selvatici, scena e log tra Master e giocatori, oltre a salvataggio automatico su `localStorage` ed **Esporta / Importa JSON**.
 
 ---
 
